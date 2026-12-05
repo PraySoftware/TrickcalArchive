@@ -30,3 +30,8 @@ docs/**/*.json
 *.woff
 *.woff2
 src/**/evidence/
+
+.wrangler/
+.dev.vars*
+deploy/media-worker/private/
+.pages-build/

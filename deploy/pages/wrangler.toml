@@ -1,0 +1,8 @@
+name = "trickcal-storyteller"
+pages_build_output_dir = "../../.pages-build/site"
+compatibility_date = "2026-03-10"
+compatibility_flags = ["enable_request_signal"]
+
+[[services]]
+binding = "MEDIA"
+service = "trickcal-story-media"

@@ -1,5 +1,7 @@
 # 运维交接：剧情测试站
 
+> 当前上线采用 Cloudflare Pages，详见 [PAGES.md](PAGES.md)。本文资源准入和播放验收要求继续适用；下文 Nginx 布局作为原方案记录，不用于本次发布。
+
 目标：`https://archive.praysoftware.moe/trickcal/`（无末尾斜线应重定向）。纯静态站，无后端、账号或数据库。本次交付不包含服务器登录权限；以下由运维 agent 执行。
 
 ## 交付物与边界

@@ -1,0 +1,27 @@
+name = "trickcal-story-media"
+main = "src/index.mjs"
+compatibility_date = "2026-03-10"
+compatibility_flags = ["enable_request_signal", "global_fetch_strictly_public"]
+workers_dev = false
+preview_urls = false
+
+[vars]
+ENABLE_STATIC_REPLICA = "true"
+ORIGIN_DAILY_LIMIT = "50000"
+ORIGIN_DAILY_BYTES = "21474836480"
+
+[[ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "43262"
+simple = { limit = 6000, period = 60 }
+
+[[durable_objects.bindings]]
+name = "ORIGIN_BUDGET"
+class_name = "OriginBudget"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OriginBudget"]
+
+[observability]
+enabled = false

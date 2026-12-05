@@ -17,9 +17,10 @@
     "assets:import": "node tools/import-resources.mjs",
     "assets:check": "node tools/check-resources.mjs",
     "audit:publication": "node tools/audit-publication.mjs",
-    "check": "npm test && npm run build && npm run audit:publication",
+    "check": "npm test && npm run test:deployment && npm run build && npm run audit:publication",
     "prepare:site": "python tools/prepare-test-site.py",
-    "verify:site": "node tools/verify-test-site.mjs"
+    "verify:site": "node tools/verify-test-site.mjs",
+    "test:deployment": "node --test deploy/media-worker/test/*.test.mjs && python -B -m unittest discover -s tests -p \"test_pages*.py\" && python -B -m unittest discover -s tests -p test_media_replica.py"
   },
   "dependencies": {
     "@esotericsoftware/spine-pixi": "4.1.55",
@@ -27,6 +28,7 @@
   },
   "devDependencies": {
     "@types/node": "24.0.0",
+    "blake3-wasm": "2.1.5",
     "playwright": "1.65.2",
     "typescript": "5.7.3",
     "vite": "6.4.6"
