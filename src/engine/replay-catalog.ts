@@ -1,5 +1,5 @@
 export interface ReplayCatalog {
- chapters:{uid:number;title:string;titleKey?:string;order?:number;episodes:{uid:number;title:string;titleKey?:string;summaryKey?:string;order?:number;summary?:string}[]}[];
+ chapters:{uid:number;title:string;titleKey?:string;order?:number;episodes:{uid:number;title:string;titleKey?:string;summaryKey?:string;order?:number;summary?:string;languages?:{story:string;voice:string}[]}[]}[];
 }
 
 /** Resolve prepared metadata; unrelated chapters cannot supply labels or next episodes. */

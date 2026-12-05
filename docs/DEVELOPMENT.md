@@ -10,9 +10,9 @@ npm test
 npm run build
 ```
 
-默认 `npm test` 只运行 [`test-suites.json`](../test-suites.json) 中的 unit 清单，使用合成对象、数学状态和代码合同，不读取游戏资产。当前252项默认测试可在无资源的新克隆中运行。
+默认 `npm test` 只运行 [`test-suites.json`](../test-suites.json) 中的 unit 清单，使用合成对象、数学状态和代码合同，不读取游戏资产。当前256项默认测试可在无资源的新克隆中运行。
 
-Python 的13项纯逻辑测试也不需要游戏数据：
+Python 的16项纯逻辑测试也不需要游戏数据：
 
 ```sh
 npm run test:python
@@ -43,4 +43,6 @@ npm run check
 
 本次发布以当前源码生成独立初始提交，没有导入原本地仓库的 Git 历史；不能用后续 .gitignore 消除已经进入历史的游戏资源。分支 `storyteller` 是独立项目根目录，不应与另一分支的文件直接合并。
 
-默认开发端口为 5174。两个项目建议分别克隆和启动；浏览器存储以 origin 隔离。API、资源包结构和目录根路径限制见 [API](API.md) 与 [RESOURCES](RESOURCES.md)。
+默认开发端口为 5194，base 为 /trickcal/。两个项目建议分别克隆和启动；浏览器存储以 origin 隔离。API、资源包结构和挂载路径见 [API](API.md) 与 [RESOURCES](RESOURCES.md)。
+
+测试站的批处理与浏览器准入见 [运维交接](../deploy/OPERATIONS.md)。`tools/verify-test-site.mjs` 和 `tools/smoke-test-site.mjs` 是普通 Node 命令，使用隔离的无头浏览器，不访问用户已打开的会话。

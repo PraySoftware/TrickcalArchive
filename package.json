@@ -7,9 +7,9 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 5174 --strictPort",
+    "dev": "vite --host 127.0.0.1 --port 5194 --strictPort",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 5174 --strictPort",
+    "preview": "vite preview --host 127.0.0.1 --port 5194 --strictPort",
     "test": "node tools/run-tests.mjs unit",
     "prepare:assets": "python tools/prepare_assets.py",
     "test:assets": "node tools/run-tests.mjs assets",
@@ -17,7 +17,9 @@
     "assets:import": "node tools/import-resources.mjs",
     "assets:check": "node tools/check-resources.mjs",
     "audit:publication": "node tools/audit-publication.mjs",
-    "check": "npm test && npm run build && npm run audit:publication"
+    "check": "npm test && npm run build && npm run audit:publication",
+    "prepare:site": "python tools/prepare-test-site.py",
+    "verify:site": "node tools/verify-test-site.mjs"
   },
   "dependencies": {
     "@esotericsoftware/spine-pixi": "4.1.55",
@@ -25,6 +27,7 @@
   },
   "devDependencies": {
     "@types/node": "24.0.0",
+    "playwright": "1.65.2",
     "typescript": "5.7.3",
     "vite": "6.4.6"
   }

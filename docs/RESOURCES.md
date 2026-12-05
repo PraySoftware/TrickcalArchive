@@ -28,7 +28,7 @@ prepared-pack/
 
 必需的启动 JSON 清单由 [`resource-contract.json`](../resource-contract.json) 维护，包括加载页、四种本地化、字体数据、UI 动画、弹窗、互动和滤镜定义。只给出 catalog 或章节正文并不足以启动完整回放器。catalog 中每个章节 UID 必须有对应 chapters 文件，章节内的 episode UID、event UID 与所属关系必须一致。
 
-无 `episode` 参数时原入口选择 `101001001`。如果资源包没有这一篇，应显式使用 `?episode=<catalog中已准备的篇章UID>`。检查工具会提示这一点；不会用别的章节标题替代缺失正文。
+独立 `player.html` 无 `episode` 参数时选择 `101001001`。如果资源包没有这一篇，应显式使用 `?episode=<catalog中已准备的篇章UID>`。检查工具会提示这一点；不会用别的章节标题替代缺失正文。
 
 ```sh
 npm run assets:import -- /path/to/prepared-pack
@@ -85,3 +85,7 @@ python tools/prepare_costumes.py
 ```
 
 其余字体、UI 动画、特效、标题和互动步骤按各 prepare 脚本的说明执行。`prepare_story_chapter.py --chapter <UID>` 仅增量准备指定章节，缺正文会停止，不生成伪回放。准备后必须执行 assets:check，并用实际 browser 验收，而不能把所有 prepare 脚本当作不分顺序的批处理。
+
+## 批量测试目录
+
+新目录入口按 `data/test-catalog.json` 准入清单展示剧情。批量包使用 `data/entries/<episodeUid>/{manifest,catalog}.json` 隔离每段资源，媒体按 SHA-256 存在 `media/pool/`；相同字节只存一份。开发时可用进程环境变量 `TRICKCAL_RESOURCE_ROOT` 指向外部包，无须导入 public。详细准备、解码检查和部署流程见 [运维交接](../deploy/OPERATIONS.md)。

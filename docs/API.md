@@ -6,7 +6,7 @@
 
 ## 启动与地址参数
 
-先导入 [资源包](RESOURCES.md)，运行 `npm run dev`，等待 `window.storyteller` 出现。无资源时仅显示准备页，不创建这个对象。
+先导入 [资源包](RESOURCES.md)，运行 `npm run dev`，打开 `/trickcal/player.html` 并等待 `window.storyteller` 出现。无资源时仅显示准备页，不创建这个对象。
 
 | 参数 | 含义 |
 |---|---|
@@ -17,7 +17,30 @@
 | `affinity=<数字>` | 互动预览亲密等级，有限正数有效，默认5；不是账号等级 |
 | `reaction=<数字>` | 互动预览值，默认1；不把 ReactionLv 当作额外反应门槛 |
 
-语言、速度和音量通过界面或状态接口调整，没有对应的 URL 参数。所有资源 URL 从站点根目录起算；仓库子路径部署需要另行适配。
+新增独立入口参数：
+
+| 参数 | 含义 |
+|---|---|
+| `ui` / `story` | 独立文字语言：`zh-CN`、`zh-TW`、`en`、`ja` |
+| `voice` | `kor` 或 `jpn` |
+| `catalog` / `manifest` | 当前回放的资源入口，例如 `/data/entries/101001001/catalog.json`；仅接受 data 下本地 JSON 路径 |
+
+参数是独立播放器 `player.html` 的输入。包装页 index.html 负责浏览器语言判断、已保存偏好、资源完整语言组合回退、全屏请求和返回目录；播放器不读取 navigator.language。显式语言覆盖保存偏好，未传入的语言沿用原有偏好。设置中只允许切到当前段完整的剧情／语音组合。
+
+```html
+<iframe src="/trickcal/player.html?episode=101001001&ui=ja&story=ja&voice=jpn&catalog=/data/entries/101001001/catalog.json&manifest=/data/entries/101001001/manifest.json" allow="autoplay; fullscreen" allowfullscreen></iframe>
+```
+
+同源 iframe 的诊断接口位于 `iframe.contentWindow.storyteller`。不是自动 postMessage/RPC 服务。iframe 移除时由浏览器销毁其画布、音频和上下文。深链接没有用户手势时，浏览器可能拒绝自动全屏，应提供手动按钮。
+
+`STORY_BASE_PATH` 是构建时的绝对挂载路径，默认 `/trickcal/`。JSON 中 `/data/`、`/media/` 路径在运行时统一挂载到该 base；源名称、对象 key、外部 URL、原设备证据路径不重写。atlas 页使用相对路径。速度和音量继续通过界面或状态接口调整。
+
+## 测试目录合同
+
+`GET /trickcal/data/test-catalog.json` 返回 `{version:1,generatedAt,episodes,audit}`。每项包含 `uid`、`chapterUid`、`title`、可选 `titles`（按文字语言）、`chapterTitle`、`category`、`categoryTitle`、`order`、`languages:[{story,voice}]`、`catalog`、`manifest`。所有 title 作为纯文本显示。包装页只展示该文件列出的已准入项；候选及失败原因保存在私有 audit 目录，不直接公开。
+
+每段拥有独立 manifest/catalog，避免不同章节同名资源或角色模型相互覆盖。独立 catalog 的 episode 可声明 `languages`，播放器据此约束手动切换；原有未声明的包保持兼容。包装目录层与独立播放器没有服务器业务接口。
+
 
 ## 浏览器入口
 

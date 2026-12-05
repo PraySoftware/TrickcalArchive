@@ -41,7 +41,8 @@
     "tests/ui-runtime-layout.test.ts",
     "tests/ui-sdf.test.ts",
     "tests/ui-sliced.test.ts",
-    "tests/ui-spine.test.ts"
+    "tests/ui-spine.test.ts",
+    "tests/test-site.test.ts"
   ],
   "assets": [
     "tests/auto-advance.test.ts",

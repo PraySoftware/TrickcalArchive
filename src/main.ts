@@ -1,3 +1,5 @@
+import {assetURL} from './engine/asset-mount.ts';
+import {launchOptions} from './engine/launch-options.ts';
 import {Application} from 'pixi.js';
 import {StoryPlayer,buildEpisode,type ChapterData} from './engine/story.ts';
 import {AudioDirector} from './engine/audio.ts';
@@ -32,6 +34,8 @@ import './style.css';
 const host=document.querySelector<HTMLDivElement>('#app')!;
 const status=document.createElement('div');status.className='loading';status.textContent='正在载入剧情资源…';host.append(status);
 const params=new URLSearchParams(location.search);
+const launch=launchOptions(params);
+const fontStyle=document.createElement('style');fontStyle.textContent="@font-face{font-family:'KN Bobohei';src:url('"+assetURL('/media/fonts/KNBobohei-Bold.ttf')+"')}";document.head.append(fontStyle);
 let app:Application,scene:StoryScene,player:StoryPlayer,popups:StoryPopupLayer;
 let uiAudio:AudioDirector;
 let loadingScreen:LoadingScreen;
@@ -66,6 +70,7 @@ let popupParticles:PopupParticleDefinition;
 let episodeId=Number(params.get('episode'))||101001001;
 let loading=false,manualClock=params.has('manual'),initialEvent=true,speed=1,changeSpeed=1,automaticChoice=false;
 const languages=new LanguageSettings((()=>{try{return localStorage.getItem(LANGUAGE_STORAGE_KEY);}catch{return null;}})());
+Object.assign(languages.value,launch.languages);
 const localeCache=new Map<TextLanguage,Promise<Record<string,string>>>();
 let storyFonts:TmpFontFile;
 function loadLocale(locale:TextLanguage){
@@ -76,6 +81,8 @@ function replaceStrings(target:Record<string,string>,source:Record<string,string
 function localizeCatalog(){for(const chapter of catalog.chapters){chapter.title=texts[chapter.titleKey??'']??chapter.title;for(const ep of chapter.episodes){ep.title=texts[ep.titleKey??'']??ep.title;ep.summary=texts[ep.summaryKey??'']??ep.summary;}}}
 async function changeLanguage(request:{kind:'ui'|'story'|'voice';value:string}){
   if(!languagePauseState&&loading)return;
+  const available=replayChapter(catalog,episodeId).episodes.find(e=>e.uid===episodeId)?.languages;
+  if(available&&request.kind!=='ui'&&!available.some(p=>request.kind==='voice'?p.voice===request.value&&p.story===languages.value.story:p.story===request.value&&p.voice===languages.value.voice)){popups.setLanguages(languages.value,true);return;}
   const revision=++languageRevision;languageAbort?.abort();const controller=languageAbort=new AbortController();
   const warm=preparedEpisodeId===episodeId&&preparedFiles.length>0&&preparedFiles.every(url=>resources.files.has(url));
   languagePauseState??={paused:player.snapshot().paused};
@@ -179,7 +186,7 @@ function showPopup(name:PopupName,model:PopupModel={}){
   const card=name==='next'?nextEpisode():episode;
   void popups.show(name,{episodeTitle:episode.title,summary:episode.summary,chapterNumber:chapterLabel+' - '+episodeLabel,chapterTitle:chapter.title,chapterLabel,episodeLabel:chapterLabel+' - '+episodeLabel,
     episodeCard:card?{title:card.title,number:card.order??chapter.episodes.indexOf(card)+1,displayState:'opened-no-reward'}:undefined,
-    hasNext:Boolean(nextEpisode()),speed,changeSpeed,volumes,automaticChoice,languages:{...languages.value},
+    hasNext:Boolean(nextEpisode()),speed,changeSpeed,volumes,automaticChoice,languages:{...languages.value},availableLanguages:replayChapter(catalog,episodeId).episodes.find(e=>e.uid===episodeId)?.languages,
     speedOptions:[{value:2/3,label:'慢'},{value:1,label:'中'},{value:2,label:'快'}],changeSpeedOptions:[{value:2,label:'很慢'},{value:1.5,label:'慢'},{value:1,label:'中'},{value:.5,label:'快'},{value:.1,label:'很快'}],...model}).then(()=>{if(name==='settings'&&popups.isOpen())void loadCurrentCostumes();}).catch(fail);
 }
 function popupAction(name:PopupAction,value?:unknown){
@@ -251,9 +258,9 @@ async function boot(){
 }
 async function bootData(){
   loadingScreen.begin(languages.value.ui);loadingScreen.update(0,'configuration');
-  const preparedCatalog=fetchJSON<Catalog>('/data/catalog.json');
+  const preparedCatalog=fetchJSON<Catalog>(launch.catalog);
   [data,manifest,layout,texts,catalog,moveTable,tmpFonts,popupData,emoticonTable,effectTable,transitionData,interactionData]=await Promise.all([
-    preparedCatalog.then(c=>fetchJSON<ChapterData>('/data/chapters/'+replayChapter(c,episodeId).uid+'.json')),fetchJSON<GameManifest>('/data/manifest.json'),fetchJSON<UILayout>('/data/ui-layout.json'),fetchJSON<Record<string,string>>('/data/locales/zh-CN.json'),preparedCatalog,fetchJSON<Record<string,MoveRow[]>>('/data/tables/DialogueCharacterMove.json'),fetchJSON<TmpFontFile>('/data/fonts.json'),fetchJSON<PopupData>('/data/popups.json'),fetchJSON<Record<string,EmoticonRow>>('/data/tables/DialogueEmoticon.json'),fetchJSON<Record<string,EffectRow>>('/data/tables/DialogueEffect.json'),fetchJSON<TransitionData>('/data/transitions.json'),fetchJSON<InteractionData>('/data/interactions.json')]);
+    preparedCatalog.then(c=>fetchJSON<ChapterData>('/data/chapters/'+replayChapter(c,episodeId).uid+'.json')),fetchJSON<GameManifest>(launch.manifest),fetchJSON<UILayout>('/data/ui-layout.json'),fetchJSON<Record<string,string>>('/data/locales/zh-CN.json'),preparedCatalog,fetchJSON<Record<string,MoveRow[]>>('/data/tables/DialogueCharacterMove.json'),fetchJSON<TmpFontFile>('/data/fonts.json'),fetchJSON<PopupData>('/data/popups.json'),fetchJSON<Record<string,EmoticonRow>>('/data/tables/DialogueEmoticon.json'),fetchJSON<Record<string,EffectRow>>('/data/tables/DialogueEffect.json'),fetchJSON<TransitionData>('/data/transitions.json'),fetchJSON<InteractionData>('/data/interactions.json')]);
   const builtinFonts=await fetchJSON<TmpFontFile>('/data/builtin-fonts.json');
   tmpFonts={...tmpFonts,fonts:{...tmpFonts.fonts,...builtinFonts.fonts},textMaterials:{...tmpFonts.textMaterials,...builtinFonts.textMaterials},fallbackOrder:builtinFonts.fallbackOrder,fontAliases:builtinFonts.fontAliases,materialNameAliases:builtinFonts.materialNameAliases,materialFallbackKey:builtinFonts.materialFallbackKey};
   localeCache.set('zh-CN',Promise.resolve(texts));

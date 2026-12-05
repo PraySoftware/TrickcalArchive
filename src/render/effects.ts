@@ -1,3 +1,4 @@
+import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
 import {Assets, Container, Sprite, Texture, Rectangle, type IDestroyOptions} from 'pixi.js';
 import {Spine} from '@esotericsoftware/spine-pixi';
 import type {ActorAsset} from '../actors/ActorLayer.ts';
@@ -198,7 +199,7 @@ export class EffectLayer extends Container {
       try{
         if(particle){
           if(this.options.createParticle)playback=await this.options.createParticle(scheduled.cue.animation,scheduled.cue);
-          else{const definition=this.options.particleDefinitions?.[scheduled.cue.animation]??await Assets.load<CartoonBoomDefinition>('/data/effects/Cartoon_Boom_1.runtime.json');playback=await createCartoonBoom(definition);}
+          else{const definition=this.options.particleDefinitions?.[scheduled.cue.animation]??rebaseAssetData(await Assets.load<CartoonBoomDefinition>(assetURL('/data/effects/Cartoon_Boom_1.runtime.json')));playback=await createCartoonBoom(definition);}
         }else playback=await factory(asset,scheduled.cue);
       }
       catch(error){if(!this.dead&&revision===this.revision)this.report({code:particle?'particle-load-failed':'emoticon-load-failed',slot:scheduled.cue.slot,uid:scheduled.cue.uid,message:String(error)});return;}

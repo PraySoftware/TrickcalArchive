@@ -1,3 +1,4 @@
+import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
 import {Assets,BLEND_MODES,Container,Sprite,Texture,type IDestroyOptions} from 'pixi.js';
 import {evaluateUnityCurve,type UnityMinMaxCurve} from './effects.ts';
 
@@ -180,7 +181,7 @@ export class FilterLayer extends Container {
           else if(this.options.createResource)playback=await this.options.createResource(name);
           else{
             if(!['Spotlight_1','Cartoon_Focus_Filter_1','Cartoon_Focus_Filter_2'].includes(name))throw new Error('No verified filter definition for '+name);
-            const definition=this.options.definitions?.[name]??await Assets.load<FilterDefinition>('/data/filters/'+name+'.runtime.json');
+            const definition=this.options.definitions?.[name]??rebaseAssetData(await Assets.load<FilterDefinition>(assetURL('/data/filters/'+name+'.runtime.json')));
             playback=await particlePlayback(definition);
           }
         }catch(error){if(state.alive&&!this.dead)this.report({code:'filter-load-failed',message:String(error),slot,resource:name});return;}

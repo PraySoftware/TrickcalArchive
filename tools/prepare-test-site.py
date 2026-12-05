@@ -1,0 +1,361 @@
+"""Build a private, resumable test-site pack. Never writes game content to Git.
+
+Inputs are the version-matched research exports and an existing prepared UI pack.
+The resulting candidates are NOT published until verify-test-site.mjs admits them.
+"""
+from pathlib import Path
+from urllib.parse import unquote
+from functools import lru_cache
+import argparse, collections, copy, datetime, gzip, hashlib, json, math, os, shutil, sqlite3, wave, struct
+
+
+def read(path):
+    with (gzip.open(path, 'rt', encoding='utf-8') if str(path).endswith('.gz') else open(path, encoding='utf-8-sig')) as f:
+        return json.load(f)
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(path.suffix + '.tmp')
+    temp.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False), encoding='utf-8')
+    os.replace(temp, path)
+
+
+def urls(value):
+    if isinstance(value, str):
+        return {value} if value.startswith(('/data/', '/media/')) else set()
+    if isinstance(value, (list, dict)):
+        return set().union(*(urls(v) for v in (value.values() if isinstance(value, dict) else value)))
+    return set()
+
+
+class Builder:
+    def __init__(self, args):
+        self.root, self.prepared, self.out = map(lambda p: Path(p).resolve(), [args.research_root, args.prepared_root, args.output])
+        repo = Path(__file__).resolve().parents[1]
+        if self.out == repo or repo in self.out.parents or self.out == self.prepared or self.prepared in self.out.parents:
+            raise ValueError('Output must be outside the source repository and input pack')
+        self.cn = self.root / 'reports/story_research/device_current/decoded'
+        self.checks = read(self.root / 'reports/complete_story_materials/episode-checks.json.gz')
+        self.refs = read(self.root / 'reports/complete_story_materials/episode-resources.json.gz')
+        self.resolutions = {(r['kind'], r['key']): r['roots'] for r in read(self.root / 'reports/complete_story_materials/reference-resolution.json')}
+        self.spines = {s['source'].removeprefix('source/device/AssetBundles/Android/').lower(): s for s in read(self.root / 'reports/spine_manifest.json')['sets']}
+        self.catalog = read(self.root / 'reports/story_catalog/story-catalog.json')
+        self.meta = {str(e['uid']): (c, ch, e) for c in self.catalog['categories'] for ch in c['chapters'] for e in ch['episodes']}
+        self.base = read(self.prepared / 'data/manifest.json')
+        self.locales = {v: read(self.prepared / f'data/locales/{v}.json') for v in ['zh-CN', 'zh-TW', 'en', 'ja']}
+        self.heroes, self.npcs = [read(self.cn / f'tables/{n}.json.gz') for n in ['HeroInfo', 'NPCInfo']]
+        self.skins = read(self.cn / 'normalized/AllSkinInfo.json.gz')
+        self.assets, self.requirements, self.rejected, self.entries = {}, {}, [], []
+        self.native = {}
+        self.rows = collections.defaultdict(list)
+        self.heads = collections.defaultdict(list)
+        db = sqlite3.connect('file:' + (self.root / 'reports/resource_catalog.sqlite').as_posix() + '?mode=ro', uri=True)
+        db.row_factory = sqlite3.Row
+        needed_keys = {s['skeleton_data'] for s in self.spines.values()}
+        needed_names = {key.lower() for refs in self.refs.values() for kind, key in refs if kind in ['BG', 'CG', 'BGM', 'SFX', 'Voice_kor', 'Voice_jpn']}
+        print('Indexing exported resource identities...', flush=True)
+        for row in db.execute("select object_key,source,type,name,outputs,containers from resources where type in ('AudioClip','Sprite','Texture2D','MonoBehaviour')"):
+            r = dict(row)
+            if r['type'] == 'Sprite' and '/rawsprites/dialogue/herohead/' in r['source']:
+                self.heads[r['name'].lower()].append(r)
+            if r['object_key'] in needed_keys:
+                self.native[r['object_key']] = r
+            if r['name'] and r['name'].lower() in needed_names and r['type'] != 'MonoBehaviour':
+                self.rows[r['name'].lower()].append(r)
+        db.close()
+
+    @lru_cache(None)
+    def pool(self, path):
+        path = Path(path)
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError('Missing/empty exported file: ' + str(path))
+        if path.suffix.lower() == '.wav':
+            with wave.open(str(path), 'rb') as audio:
+                if audio.getnframes() <= 0 or audio.getframerate() <= 0:
+                    raise ValueError('Empty audio: ' + str(path))
+        content = path.read_bytes()
+        return self.pool_bytes(content, path.suffix.lower())
+
+    def pool_bytes(self, content, suffix):
+        name = hashlib.sha256(content).hexdigest() + suffix
+        target = self.out / 'media/pool' / name
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        return '/media/pool/' + name
+
+    def output(self, row, suffix):
+        for name in reversed(json.loads(row['outputs'])):
+            p = self.root / name
+            if p.is_file() and p.suffix.lower() == suffix:
+                return p
+        raise ValueError('Export unavailable: ' + row['object_key'])
+
+    @lru_cache(None)
+    def media(self, kind, name):
+        roots = self.resolutions.get((kind, name), [])
+        rows = [r for r in self.rows[name.lower()] if r['source'].removeprefix('source/device/AssetBundles/Android/').lower() in roots]
+        if kind in ['BG', 'CG']:
+            sprites = [r for r in rows if r['type'] == 'Sprite']
+            rows = sprites or [r for r in rows if r['type'] == 'Texture2D']
+        else:
+            rows = [r for r in rows if r['type'] == 'AudioClip']
+            if kind == 'SFX' and any('/sfx/scenario/' in r['source'] for r in rows):
+                rows = [r for r in rows if '/sfx/scenario/' in r['source']]
+        matches = set()
+        for row in rows:
+            matches.add(self.pool(self.output(row, '.png' if kind in ['BG', 'CG'] else '.wav')))
+        if len(matches) != 1:
+            raise ValueError(f'{kind}:{name}: missing or differing exported identities ({len(matches)})')
+        return matches.pop()
+
+    @lru_cache(None)
+    def actor(self, root):
+        s = self.spines.get(root)
+        if not s or s.get('missing') or s.get('unresolved') or len(s['atlases']) != 1:
+            raise ValueError('Incomplete/unsupported Spine reference chain: ' + root)
+        native = self.native.get(s['skeleton_data'])
+        if not native:
+            raise ValueError('No SkeletonDataAsset: ' + root)
+        exported = read(self.output(native, '.json'))
+        tree = exported['objects'][s['skeleton_data']]['data'] if 'objects' in exported else exported
+        scale = tree.get('scale')
+        if isinstance(scale, bool) or not isinstance(scale, (float, int)) or not math.isfinite(scale) or scale <= 0:
+            raise ValueError('Invalid native import scale: ' + root)
+        atlas = s['atlases'][0]
+        atlas_path = self.root / atlas['output']
+        text = atlas_path.read_text('utf-8-sig')
+        for page in atlas['pages']:
+            page_url = self.pool(self.root / page['output'])
+            lines = text.splitlines()
+            if lines.count(page['name']) != 1:
+                raise ValueError('Atlas page identity differs: ' + root)
+            text = '\n'.join(Path(page_url).name if line == page['name'] else line for line in lines)
+        asset = {'id': hashlib.sha256(root.encode()).hexdigest()[:20], 'skeletonUrl': self.pool(self.root / s['skeleton_output']),
+                 'atlasUrl': self.pool_bytes(text.encode('utf-8'), '.atlas'), 'unitySkeletonScale': scale}
+        self.assets[asset['id']] = asset
+        return asset
+
+    def common(self):
+        # Copy only data consumed by the current player plus recursively referenced files.
+        contract = read(Path(__file__).resolve().parents[1] / 'resource-contract.json')
+        queue = ['/data/' + n for n in contract['requiredData'] if n not in ['manifest.json', 'catalog.json']]
+        queue += ['/data/filters/' + p.name for p in (self.prepared / 'data/filters').glob('*.runtime.json')]
+        queue += ['/data/effects/' + p.name for p in (self.prepared / 'data/effects').glob('*.runtime.json')]
+        # Keep prepared UI actors and helpers, but not the old chapter's character/media payload.
+        helpers = {k: v for k, v in self.base['actors'].items() if k.startswith('ui_') or k in ['emoticon', 'youngchun', 'eyeblink_1', 'eyeblink_2']}
+        common = {k: v for k, v in self.base.items() if k not in ['images', 'audio', 'audioLocales', 'actors', 'characters', 'historyPortraits', 'uiPopupEffects']}
+        common.update(images={'Black_black_black': self.base['images']['Black_black_black']}, characters={}, actors=helpers, audio={k: v for k, v in self.base['audio'].items() if 'Common_' in k}, audioLocales={'jpn': {}})
+        # Existing native interactions are an optional user action; retain their verified resources.
+        queue += list(urls(common))
+        done = set()
+        while queue:
+            url = queue.pop()
+            if url in done:
+                continue
+            done.add(url)
+            rel = unquote(url).lstrip('/')
+            source, target = self.prepared / rel, self.out / rel
+            if not source.is_file():
+                raise ValueError('Prepared UI dependency missing: ' + url)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists() or source.stat().st_size != target.stat().st_size or source.stat().st_mtime_ns > target.stat().st_mtime_ns:
+                shutil.copy2(source, target)
+            if source.suffix == '.json':
+                queue.extend(urls(read(source)))
+            elif source.suffix == '.atlas':
+                section = True
+                for raw in source.read_text('utf-8-sig').splitlines():
+                    line = raw.strip()
+                    if line and section and ':' not in line:
+                        queue.append(str(Path(url).parent / line).replace('\\', '/'))
+                    section = not bool(line)
+        self.common_manifest = common
+        # Boot presence checks use these; launched episodes use their own manifests/catalogs.
+        write(self.out / 'data/manifest.json', common)
+        write(self.out / 'data/catalog.json', {'chapters': []})
+        print('Prepared common dependency closure:', len(done), 'files', flush=True)
+
+    @lru_cache(maxsize=8)
+    def chapter(self, name):
+        return read(self.root / name)
+
+    def episode(self, eid, check):
+        ep = copy.deepcopy(self.chapter(check['chapter_file'])['episodes'][eid])
+        manifest = copy.deepcopy(self.common_manifest)
+        requirements = []
+        for e in ep['events'].values():
+            if e.get('SpecialEvent'):
+                raise ValueError('Unimplemented SpecialEvent: ' + str(e['SpecialEvent']))
+            if e.get('Reaction'):
+                raise ValueError('Scripted Reaction needs a native runtime route')
+            if e.get('CGType') == 8:
+                raise ValueError('Movie CG is not supported by this renderer')
+            # The engine ends on a missing terminal NextEvent; all other dangling links reject.
+            for target in [e.get('NextEvent'), e.get('HiddenEvent'), *(e.get('Branchs') or [])]:
+                if target and int(target) > 0 and str(target) not in ep['events'] and not (target == e.get('NextEvent') and int(e['Uid']) == max(map(int, ep['events'])) and int(target) > int(e['Uid'])):
+                    raise ValueError('Dangling event target: ' + str(target))
+        voices = check['local_chosen_voices']
+        actor_by_uid = {}
+        for kind, key in self.refs[eid]:
+            if kind.startswith('Voice_') and kind[6:] not in voices:
+                continue
+            if kind in ['BG', 'CG']:
+                manifest['images'][key] = self.media(kind, key)
+            elif kind in ['BGM', 'SFX', 'Voice_kor', 'Voice_jpn']:
+                dest = manifest['audioLocales']['jpn'] if kind == 'Voice_jpn' else manifest['audio']
+                dest[key] = self.media(kind, key)
+            elif kind in ['Character', 'CG_Spine']:
+                roots = self.resolutions.get((kind, key), [])
+                resolved = [self.actor(root) for root in roots]
+                signatures = {(a['skeletonUrl'], a['atlasUrl'], a['unitySkeletonScale']) for a in resolved}
+                if len(signatures) != 1:
+                    raise ValueError('Ambiguous/missing actor route: ' + key)
+                asset = resolved[0]
+                if kind == 'CG_Spine':
+                    if any(e.get('CG') == key and e.get('CGType') not in [3, 7] for e in ep['events'].values()):
+                        raise ValueError('CG is a shared Spine attachment, not a standalone image: ' + key)
+                    manifest['actors'][key] = asset
+                    requirements += [{'asset': asset['id'], 'animation': str(e.get('CGAnimation') or 'Idle')} for e in ep['events'].values() if e.get('CG') == key]
+                else:
+                    typ, uid, skin, _ = key.split(':', 3)
+                    if int(typ) not in [0, 2, 6, 7]:
+                        raise ValueError('Character type requires separate native renderer: ' + typ)
+                    if uid in actor_by_uid and actor_by_uid[uid] != asset['id']:
+                        raise ValueError('Character changes skeleton within episode: ' + uid)
+                    actor_by_uid[uid] = asset['id']
+                    row = self.heroes.get(uid) or self.npcs.get(uid)
+                    hero = uid in self.heroes
+                    name = self.locales['zh-CN'].get(row[14 if hero else 2], uid) if row else uid
+                    color = '#' + str(row[20 if hero else 6]).lstrip('#') if row else '#FFFFFF'
+                    manifest['characters'][uid] = {'assetId': asset['id'], 'displayName': name, 'color': color}
+                    manifest['actors'][asset['id']] = asset
+            elif kind == 'Effect' and key.split(':', 1)[1] != 'Cartoon_Boom_1':
+                raise ValueError('Effect has no converted runtime: ' + key)
+            elif kind == 'Filter' and key not in ['Spotlight_1', 'Cartoon_Focus_Filter_1', 'Cartoon_Focus_Filter_2']:
+                raise ValueError('Filter has no converted runtime: ' + key)
+            elif kind == 'Movie':
+                raise ValueError('Movie unsupported')
+        for f in ep['characters'].values():
+            for slot, uid in enumerate(f['Characters']):
+                if not uid:
+                    continue
+                aid = actor_by_uid.get(str(uid))
+                if not aid:
+                    row = self.npcs.get(str(uid))
+                    if row and not row[5] and float((f.get('Scale') or [0]*7)[slot]) == 0:
+                        manifest['characters'][str(uid)] = {'assetId': '', 'displayName': self.locales['zh-CN'].get(row[2], row[2]), 'color': '#' + str(row[6]).lstrip('#')}
+                        continue
+                    raise ValueError('No actor route: ' + str(uid))
+                animation = (f.get('Motions') or [None]*7)[slot] or 'Idle_1'
+                skin = (f.get('Skins') or [None]*7)[slot] or (f.get('SkinKeys') or [None]*7)[slot]
+                if not skin and f['CharacterTypes'][slot] not in [6, 7]:
+                    skin = 'Normal'
+                requirements.append({'asset': aid, 'animation': animation, 'skin': skin})
+        self.portraits(ep, manifest)
+        category, ch, meta = self.meta[eid]
+        entry = {'uid': int(eid), 'chapterUid': check['chapter'], 'title': meta['name'],
+                 'titles': {k: v.get(meta.get('titleKey', ''), meta['name']) for k, v in self.locales.items()},
+                 'chapterTitle': ch['name'], 'category': str(category['uid']), 'categoryTitle': category['name'],
+                 'order': (ch.get('order') or 0)*1000 + (meta.get('order') or 0),
+                 'languages': [{'story': lang, 'voice': voice} for lang, missing in check['missing_text'].items() if missing == 0 for voice in voices],
+                 'catalog': f'/data/entries/{eid}/catalog.json', 'manifest': f'/data/entries/{eid}/manifest.json'}
+        if not entry['languages']:
+            raise ValueError('No complete language pair')
+        player_catalog = {'chapters': [{'uid': check['chapter'], 'title': ch['name'], 'titleKey': ch.get('titleKey'), 'episodes': [
+            {'uid': int(eid), 'title': meta['name'], 'titleKey': meta.get('titleKey'), 'order': meta.get('order', 0), 'languages': entry['languages']}]}]}
+        write(self.out / entry['manifest'].lstrip('/'), manifest)
+        write(self.out / entry['catalog'].lstrip('/'), player_catalog)
+        self.chapter_episodes[check['chapter']][eid] = ep
+        self.requirements[eid] = list({json.dumps(r, sort_keys=True): r for r in requirements}.values())
+        return entry
+
+    def portraits(self, ep, manifest):
+        registry = {'units': {}, 'skins': {}}
+        for uid in {int(e.get('Sender') or 0) for e in ep['events'].values()} - {0}:
+            key = str(uid)
+            row = self.heroes.get(key) or self.npcs.get(key)
+            if not row:
+                raise ValueError('Unsupported speaker portrait table: ' + key)
+            hero = key in self.heroes
+            defaults = [v for v in self.skins.values() if v['UnitUid'] == uid and v['IsDefault']]
+            if len(defaults) > 1:
+                raise ValueError('Ambiguous default portrait skin: ' + key)
+            default = defaults[0] if defaults else None
+            native_icon = row[16 if hero else 4]
+            icon = (default.get('SkinIcon') if default else None) or native_icon
+            requested = {v for f in ep['characters'].values() for i, cid in enumerate(f['Characters']) if cid == uid for v in [(f.get('SkinKeys') or [None]*7)[i]] if v}
+            selected_skins = [v for v in self.skins.values() if v['UnitUid'] == uid and (v['IsDefault'] or v['SkinKey'] in requested)]
+            def export(name):
+                address = 'assets/02.resources/addressableresources/rawsprites/dialogue/herohead/' + name.lower() + '.png'
+                rows = {r['object_key']: r for r in self.heads[name.lower()] if address in [v.lower() for v in json.loads(r['containers'])]}
+                if len(rows) != 1:
+                    raise ValueError('Missing/ambiguous native history portrait: ' + name)
+                r = next(iter(rows.values()))
+                url = self.pool(self.output(r, '.png'))
+                png = (self.out / url.lstrip('/')).read_bytes()
+                if png[:8] != b'\x89PNG\r\n\x1a\n':
+                    raise ValueError('Portrait export is not PNG: ' + name)
+                width, height = struct.unpack('>II', png[16:24])
+                manifest['ui'][r['object_key']] = {'url': url, 'name': name, 'objectKey': r['object_key'], 'width': width, 'height': height, 'border': [0, 0, 0, 0]}
+                return r['object_key']
+            sprite = export(icon)
+            name_key = row[14 if hero else 2]
+            registry['units'][key] = {'defaultSprite': sprite, 'defaultSkinUid': default['Uid'] if default else None, 'nameKey': name_key,
+                'displayName': self.locales['zh-CN'].get(name_key, name_key), 'color': '#' + str(row[20 if hero else 6]).lstrip('#')}
+            for skin in selected_skins:
+                registry['skins'][str(skin['Uid'])] = {'unitUid': uid, 'skinKey': skin['SkinKey'], 'sprite': export(skin.get('SkinIcon') or native_icon)}
+        manifest['historyPortraits'] = registry
+
+    def run(self, limit, retry_rejected=False):
+        write(self.out / 'data/test-catalog.json', {'version': 1, 'generatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'episodes': [], 'status': 'preparing'})
+        self.common()
+        self.chapter_episodes = collections.defaultdict(dict)
+        candidates = [(eid, c) for eid, c in self.checks.items() if c['passes_exports']['anyText_anyVoice']]
+        if retry_rejected:
+            prior = read(self.out / 'audit/candidates.json')
+            old_audit = read(self.out / 'audit/preparation.json')
+            self.entries = prior['episodes']
+            self.assets = old_audit['assets']
+            self.requirements = old_audit['requirements']
+            for entry in self.entries:
+                ch = entry['chapterUid']
+                if ch not in self.chapter_episodes:
+                    self.chapter_episodes[ch] = read(self.out / f'data/chapters/{ch}.json')['episodes']
+            prepared_ids = {str(e['uid']) for e in self.entries}
+            candidates = [(eid, c) for eid, c in candidates if eid not in prepared_ids]
+        if limit:
+            candidates = candidates[:limit]
+        for i, (eid, c) in enumerate(candidates):
+            try:
+                self.entries.append(self.episode(eid, c))
+            except (ValueError, FileNotFoundError, KeyError, wave.Error) as exc:
+                self.rejected.append({'uid': int(eid), 'reason': str(exc)})
+            if (i+1) % 100 == 0:
+                print(f'Processed {i+1}/{len(candidates)}; prepared {len(self.entries)}', flush=True)
+        for uid, episodes in self.chapter_episodes.items():
+            write(self.out / f'data/chapters/{uid}.json', {'ChapterUid': uid, 'episodes': episodes})
+        # Costume collections remain explicit optional packs, not silently mass-loaded.
+        cast = {str(uid) for ep in self.chapter_episodes.values() for e in ep.values() for f in e['characters'].values() for uid in f['Characters'] if uid}
+        for uid in cast:
+            source = self.prepared / f'data/costumes/{uid}.json'
+            # A minimal empty catalog prevents lazy settings from issuing a spurious 404.
+            write(self.out / f'data/costumes/{uid}.json', {'unitUid': int(uid), 'names': {k: uid for k in self.locales}, 'outfits': [], 'ui': {}})
+        report = {'version': 1, 'generatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'episodes': self.entries,
+                  'audit': {'candidates': len(candidates) + (len(prepared_ids) if retry_rejected else 0), 'prepared': len(self.entries), 'rejected': len(self.rejected)}}
+        write(self.out / 'audit/candidates.json', report)
+        write(self.out / 'audit/preparation.json', {'rejected': self.rejected, 'requirements': self.requirements, 'assets': self.assets})
+        # Do not replace the public catalog: only the verifier can admit candidates.
+        print('PREPARED', report['audit'], '->', self.out, flush=True)
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--research-root', required=True)
+    ap.add_argument('--prepared-root', required=True, help='Existing prepared pack root containing data/ and media/')
+    ap.add_argument('--output', required=True)
+    ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--retry-rejected', action='store_true', help='Retain prior prepared entries and retry rejections; inputs must be the SAME snapshot')
+    args = ap.parse_args()
+    Builder(args).run(args.limit, args.retry_rejected)

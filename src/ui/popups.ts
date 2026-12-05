@@ -70,6 +70,7 @@ export interface PopupModel {
   hasNext?: boolean;
   volumes?: Partial<Record<SoundVolumeKey,number>>;
   languages?:LanguagePreferences;
+  availableLanguages?:{story:string;voice:string}[];
   costumes?:CostumePopupModel;
   [key: string]: unknown;
 }
@@ -389,6 +390,7 @@ export class StoryPopupLayer extends Container {
       choices.forEach((option,i)=>{
         const path=LANGUAGE_ROOT+'/'+kind+'/ChangeBtn'+i;
         view.setText(path+'/Text',option.label);
+        view.setActive(path,kind==='ui'||!this.model.availableLanguages||this.model.availableLanguages.some(p=>kind==='voice'?p.voice===option.value&&p.story===selected.story:p.story===option.value&&p.voice===selected.voice));
         view.setActive(path+'/Select',selected[kind]===option.value);
       });
     }

@@ -1,15 +1,16 @@
+import {assetURL,isResourceURL} from './asset-mount.ts';
 import type {GameManifest} from '../types.ts';
 import type {InteractionData} from './interactions.ts';
 import {textLanguages,voiceLanguages,type VoiceLanguage} from './languages.ts';
 
-const mediaPath=(s:string)=>/^\/(?:media|data)\//.test(s)||/^\/(?:[^/]+\.(?:png|skel|atlas|json|wav|mp3|ogg))$/.test(s);
+const mediaPath=(s:string)=>isResourceURL(s)||/^\/(?:[^/]+\.(?:png|skel|atlas|json|wav|mp3|ogg))$/.test(s);
 export function resourceURLs(value:unknown):string[]{
  const urls=new Set<string>();
  const visit=(v:unknown)=>{if(typeof v==='string'){if(mediaPath(v))urls.add(v);}else if(Array.isArray(v))v.forEach(visit);else if(v&&typeof v==='object')Object.values(v).forEach(visit);};visit(value);return [...urls];
 }
 interface InventoryInput {episode:{events:Record<string,any>;characters:Record<string,any>};manifest:GameManifest;voice:VoiceLanguage;common:unknown[];interactions:InteractionData;emoticonTable?:Record<string,{EmoticonType:string}>}
 export function collectReplayResources(input:InventoryInput):string[]{
- return [...new Set([...textLanguages.map(({value})=>'/data/locales/'+value+'.json'),...voiceLanguages.flatMap(({value})=>collectEpisodeResources({...input,voice:value}))])].sort();
+ return [...new Set([...textLanguages.map(({value})=>'/data/locales/'+value+'.json'),...voiceLanguages.flatMap(({value})=>collectEpisodeResources({...input,voice:value}))])].map(assetURL).sort();
 }
 /** All events/branches/hidden lines in this episode, plus the UI and interaction paths. */
 export function collectEpisodeResources({episode,manifest:m,voice,common,interactions:i,emoticonTable}:InventoryInput):string[]{
@@ -38,7 +39,7 @@ export function collectEpisodeResources({episode,manifest:m,voice,common,interac
  for(const key of voiceKeys)add(voice==='kor'?i.assets[key]?.url??voiceMap[key]:voiceMap[key]);
  // All source UI helper skeletons can be instantiated by a later text/mind state.
  add(m.actors.emoticon);add(m.actors.youngchun);
- return [...urls].sort();
+ return [...new Set([...urls].map(assetURL))].sort();
 }
 export function atlasPages(url:string,text:string):string[]{
  const pages:string[]=[];let newSection=true;
