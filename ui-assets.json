@@ -1,0 +1,14 @@
+{
+  "allowedImages": [
+    {
+      "path": "public/favicon.svg",
+      "sha256": "a75268c493d82951e7d551ecfebde935601cbfeb73212fd0e94b855237ee4288",
+      "purpose": "authored UI icon"
+    },
+    {
+      "path": "public/ui/developer-logo.png",
+      "sha256": "872fe8112f9bc1e3f9dd890ed55bcd192f54a03ae339f68f3a00d113ee3c03fc",
+      "purpose": "developer branding"
+    }
+  ]
+}

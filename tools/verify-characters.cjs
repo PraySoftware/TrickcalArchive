@@ -1,0 +1,32 @@
+async (page)=>{
+ const assert=(v,m)=>{if(!v)throw Error(m)};
+ await page.setViewportSize({width:1440,height:1000});await page.goto('http://127.0.0.1:5180');await page.evaluate(()=>{localStorage.removeItem('tap.characters');localStorage.removeItem('tap.controllerWidth')});await page.reload();
+ await page.waitForFunction(()=>window.audioPlayer&&!window.audioPlayer.engine.snapshot().loading);
+ await page.getByRole('button',{name:'角色',exact:true}).click();await page.getByRole('button',{name:'添加人物',exact:true}).first().click();
+ await page.getByRole('textbox',{name:'搜索人物'}).fill('埃尔芬');await page.getByRole('button',{name:'添加埃尔芬',exact:true}).click();
+ await page.getByRole('button',{name:'关闭人物设置'}).click();
+ await page.waitForFunction(()=>window.audioPlayer.actors?.getDiagnostics().filter(d=>d.kind==='actor-state').length===1);
+ const actor=await page.evaluate(()=>window.audioPlayer.actors.getDiagnostics().filter(d=>d.kind==='actor-state'));
+ assert(actor[0].animation==='Idle_1','Initial animation');
+ await page.screenshot({path:'output/playwright/characters-first.png'});
+ await page.getByRole('button',{name:'角色',exact:true}).click();await page.getByRole('button',{name:'努力工作的假期',exact:true}).click();await page.getByRole('combobox',{name:'人物动作'}).selectOption('Happy_1');
+ await page.screenshot({path:'output/playwright/characters-outfits.png'});
+ await page.getByRole('button',{name:'关闭人物设置'}).click();
+ await page.waitForFunction(()=>window.audioPlayer.actors?.getDiagnostics().some(d=>d.kind==='actor-state'&&d.animation==='Happy_1'&&d.asset!=='skin_1000401'));
+ await page.getByRole('button',{name:'设置',exact:true}).click();const slider=page.getByRole('slider',{name:'控制器宽度',exact:true});await slider.focus();await page.keyboard.press('Home');await page.getByRole('switch',{name:'人物互动',exact:true}).click();await page.getByRole('button',{name:'关闭播放设置'}).click();
+ await page.reload();await page.waitForFunction(()=>window.audioPlayer.actors?.getDiagnostics().filter(d=>d.kind==='actor-state').length===1);
+ assert(await page.evaluate(()=>JSON.parse(localStorage.getItem('tap.controllerWidth'))===720),'width persistence');assert(await page.evaluate(()=>getComputedStyle(document.querySelector('.actor-scene canvas')).pointerEvents==='none'),'interaction disabled persistence');
+ assert(await page.evaluate(()=>window.audioPlayer.actors.getDiagnostics().some(d=>d.kind==='actor-state'&&d.animation==='Happy_1')),'cast animation persistence');
+ await page.setViewportSize({width:2560,height:1229});await page.screenshot({path:'output/playwright/characters-width720.png'});
+ const layout=await page.evaluate(()=>{const p=document.querySelector('.player-panel').getBoundingClientRect(),l=document.querySelector('.library-panel').getBoundingClientRect();return{width:p.width,right:p.right,libraryRight:l.right,scroll:document.documentElement.scrollWidth}});
+ assert(layout.width===720&&Math.abs(layout.right-layout.libraryRight)<1,'manual width/alignment '+JSON.stringify(layout));
+ await page.evaluate(()=>{const data=JSON.parse(localStorage.getItem('tap.characters'));const e=data.entries[0];data.entries=Array.from({length:12},(_,i)=>({...e,id:'actor-'+i}));localStorage.setItem('tap.characters',JSON.stringify(data));});await page.reload();
+ await page.waitForFunction(()=>window.audioPlayer.actors?.getDiagnostics().filter(d=>d.kind==='actor-state').length===12);
+ await page.screenshot({path:'output/playwright/characters-twelve.png'});
+ assert(await page.evaluate(()=>!window.audioPlayer.actors.getDiagnostics().some(d=>d.kind==='invalid-pose')),'old seven slot cap');
+ await page.getByRole('button',{name:'角色',exact:true}).click();assert(await page.getByRole('button',{name:'选择场上人物12',exact:true}).count()===1,'12th cast UI missing');
+ await page.setViewportSize({width:390,height:844});await page.screenshot({path:'output/playwright/characters-mobile.png'});
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth),'Mobile overflow');
+ await page.getByRole('button',{name:'关闭人物设置'}).click();
+ return {cast:'12 real Spine instances, restored',settings:'persisted',layout,actor};
+}

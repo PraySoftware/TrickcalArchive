@@ -1,0 +1,38 @@
+async (page) => {
+ const assert=(v,m)=>{if(!v)throw Error(m);};
+ await page.setViewportSize({width:1440,height:900});await page.goto('http://127.0.0.1:5180');await page.evaluate(()=>localStorage.clear());await page.reload();
+ await page.waitForFunction(()=>window.audioPlayer&&!window.audioPlayer.engine.snapshot().loading);
+ await page.getByRole('button',{name:'播放',exact:true}).click();
+ await page.getByRole('button',{name:'随机播放',exact:true}).click();
+ await page.keyboard.press('Space');
+ assert(await page.evaluate(()=>!window.audioPlayer.engine.snapshot().playing),'Space failed when an ordinary button had focus');
+ assert(await page.getByRole('button',{name:'随机播放',exact:true}).getAttribute('aria-pressed')==='true','Space activated focused shuffle button');
+ await page.keyboard.press('Space');await page.waitForFunction(()=>window.audioPlayer.engine.snapshot().playing);
+ await page.keyboard.down('Space');await page.keyboard.down('Space');await page.keyboard.up('Space');
+ assert(await page.evaluate(()=>!window.audioPlayer.engine.snapshot().playing),'Held Space toggled repeatedly');
+ await page.getByRole('textbox',{name:'搜索音乐',exact:true}).fill('World');await page.keyboard.press('Space');
+ assert(await page.getByRole('textbox',{name:'搜索音乐',exact:true}).inputValue()==='World ','Space was swallowed while typing');
+ assert(await page.evaluate(()=>!window.audioPlayer.engine.snapshot().playing),'Typing changed playback');
+ await page.getByRole('button',{name:'清空搜索',exact:true}).click();
+ await page.getByRole('button',{name:'收藏歌单',exact:true}).click();
+ await page.getByRole('textbox',{name:'新歌单名称',exact:true}).fill('夜');await page.keyboard.press('Space');
+ assert(await page.getByRole('textbox',{name:'新歌单名称',exact:true}).inputValue()==='夜 ','Dialog Space was swallowed');
+ assert(await page.evaluate(()=>!window.audioPlayer.engine.snapshot().playing),'Dialog Space changed playback');
+ await page.getByRole('button',{name:'关闭歌单窗口',exact:true}).click();
+ assert(await page.locator('.now-playing .track-actions').count()===0,'Track actions still float by title');
+ assert(await page.locator('.player-panel').getByRole('button',{name:'加入歌单',exact:true}).count()===1,'Add action missing in controller');
+ assert(await page.locator('.player-panel').getByRole('button',{name:'循环次数',exact:true}).count()===1,'Repeat action missing in controller');
+ await page.getByRole('button',{name:'加入歌单',exact:true}).click();await page.getByRole('button',{name:'关闭歌单窗口',exact:true}).click();
+ await page.getByRole('button',{name:'循环次数',exact:true}).click();await page.getByRole('button',{name:'关闭歌单窗口',exact:true}).click();
+ await page.setViewportSize({width:2560,height:1229});
+ const wide=await page.evaluate(()=>{const p=document.querySelector('.player-panel').getBoundingClientRect(),l=document.querySelector('.library-panel').getBoundingClientRect();return {left:p.left,right:p.right,width:p.width,libraryRight:l.right};});
+ assert(wide.width<=1180&&wide.left>1000&&Math.abs(wide.right-wide.libraryRight)<1,'Wide controller not right aligned');
+ await page.screenshot({path:'output/playwright/controls-wide.png'});
+ await page.setViewportSize({width:675,height:900});await page.getByRole('button',{name:'曲库',exact:true}).click();await page.screenshot({path:'output/playwright/controls-narrow.png'});
+ await page.setViewportSize({width:390,height:844});
+ const narrow=await page.evaluate(()=>{const p=document.querySelector('.player-panel').getBoundingClientRect(),a=document.querySelector('.player-track-actions').getBoundingClientRect(),v=document.querySelector('.volume-tools').getBoundingClientRect();return {scroll:document.documentElement.scrollWidth,width:innerWidth,player:p.toJSON(),actions:a.toJSON(),volume:v.toJSON()};});
+ assert(narrow.scroll===390&&narrow.actions.right<=narrow.volume.left,'Narrow controls overlap');
+ assert(await page.getByRole('slider',{name:'音量',exact:true}).isVisible(),'Narrow volume slider hidden');
+ await page.screenshot({path:'output/playwright/controls-mobile.png'});
+ return {keyboard:'passed',actions:'passed',wide,narrow};
+}

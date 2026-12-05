@@ -1,0 +1,6 @@
+async page=>{
+ await page.setViewportSize({width:390,height:844});await page.goto('http://127.0.0.1:5180');await page.waitForFunction(()=>window.audioPlayer&&!window.audioPlayer.engine.snapshot().loading);
+ await page.getByRole('button',{name:'播放',exact:true}).click();await page.evaluate(()=>{const engine=window.audioPlayer.engine,original=engine.fft;window.fftCalls=0;engine.fft=()=>{window.fftCalls++;return original()}});
+ await page.getByRole('button',{name:'隐藏控件'}).click();await page.waitForTimeout(100);const count=await page.evaluate(()=>window.fftCalls);await page.waitForTimeout(150);if(await page.evaluate(()=>window.fftCalls)!==count)throw Error('Hidden spectrum keeps drawing');if(!await page.evaluate(()=>window.audioPlayer.engine.snapshot().playing))throw Error('Hiding paused music');if(await page.locator('.scene-credit').isVisible())throw Error('Scene credit remains visible');
+ await page.screenshot({path:'output/playwright/hidden-controls-final.png'});await page.getByRole('button',{name:'显示控件'}).click();await page.waitForTimeout(100);if(await page.evaluate(()=>window.fftCalls)<=count)throw Error('Spectrum did not resume');await page.screenshot({path:'output/playwright/player-mobile-final.png'});return{hideKeepsMusic:true,hiddenSpectrumDraws:0,restored:true};
+}

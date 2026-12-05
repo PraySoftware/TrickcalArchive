@@ -1,0 +1,19 @@
+{
+  "project": "audio-player",
+  "resourceRoots": [
+    "data",
+    "assets",
+    "media"
+  ],
+  "requiredData": [
+    "library.json"
+  ],
+  "bootData": [
+    "library.json"
+  ],
+  "optionalData": [
+    "characters/index.json",
+    "characters/<unitId>.json",
+    "interaction-audio.json"
+  ]
+}

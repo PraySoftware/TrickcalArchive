@@ -1,0 +1,20 @@
+{
+  "unit": [
+    "tests/actors-bounce.test.ts",
+    "tests/actors-capabilities.test.ts",
+    "tests/actors-gestures.test.ts",
+    "tests/actors-input.test.ts",
+    "tests/actors-lifecycle.test.ts",
+    "tests/actors-pose.test.ts",
+    "tests/audio-model.test.ts",
+    "tests/characters.test.ts",
+    "tests/listening.test.ts",
+    "tests/placement.test.ts",
+    "tests/playback-features.test.ts",
+    "tests/spectrum.test.ts"
+  ],
+  "assets": [
+    "tests/characters-assets.test.ts",
+    "tests/music-names.test.ts"
+  ]
+}

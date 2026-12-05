@@ -1,0 +1,25 @@
+# Playwright CLI consumes a function expression, not a standalone statement.
+tools/verify-browser.cjs
+tools/final-preview.cjs
+tools/verify-spectrum.cjs
+tools/verify-scene-effects.cjs
+tools/verify-music-names.cjs
+tools/verify-listening.cjs
+tools/verify-finite-audio.cjs
+tools/verify-controls.cjs
+public/data/
+docs/assets-evidence.json
+output/
+dist/
+
+tools/verify-characters.cjs
+tools/verify-character-gestures.cjs
+
+tools/verify-placement.cjs
+
+tools/verify-placement-handles.cjs
+tools/verify-playback-features.cjs
+tools/verify-eq-drag.cjs
+tools/verify-prefetch.cjs
+
+tools/verify-hide.cjs

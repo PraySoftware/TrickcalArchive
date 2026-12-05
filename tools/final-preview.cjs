@@ -1,0 +1,31 @@
+async (page) => {
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('http://127.0.0.1:5180');
+ await page.evaluate(()=>localStorage.clear());
+ await page.reload();
+ await page.waitForFunction(()=>window.audioPlayer&&!window.audioPlayer.engine.snapshot().loading);
+ await page.getByRole('button',{name:'播放',exact:true}).click();
+ await page.waitForTimeout(350);
+ const timeline=await page.locator('.seek-wrap .slider').boundingBox();
+ await page.mouse.click(timeline.x+timeline.width*.6,timeline.y+timeline.height/2);
+ const seek=await page.evaluate(()=>window.audioPlayer.engine.position());
+ if(seek<42||seek>45)throw Error(`Pointer seek failed: ${seek}`);
+ const volume=await page.locator('.volume-tools .slider').boundingBox();
+ await page.mouse.move(volume.x+volume.width*.7,volume.y+12);
+ await page.mouse.down();
+ await page.mouse.move(volume.x+volume.width*.25,volume.y+12,{steps:5});
+ await page.mouse.up();
+ const gain=await page.evaluate(()=>window.audioPlayer.engine.snapshot().volume);
+ if(gain<.2||gain>.3)throw Error(`Pointer volume failed: ${gain}`);
+ await page.evaluate(()=>{window.audioPlayer.engine.setVolume(.7);window.audioPlayer.engine.seek(18);});
+ await page.waitForTimeout(400);
+ await page.screenshot({path:'output/playwright/preview.png'});
+ await page.getByRole('button',{name:'A–B 循环',exact:true}).click();
+ await page.getByRole('textbox',{name:'A点时间',exact:true}).fill('0:12.000');
+ await page.getByRole('textbox',{name:'A点时间',exact:true}).press('Enter');
+ await page.getByRole('textbox',{name:'B点时间',exact:true}).fill('0:36.000');
+ await page.getByRole('textbox',{name:'B点时间',exact:true}).press('Enter');
+ await page.screenshot({path:'output/playwright/preview-ab.png'});
+ await page.evaluate(()=>{window.audioPlayer.engine.pause();localStorage.clear();});
+ return {pointerSeek:seek,pointerVolume:gain};
+}
