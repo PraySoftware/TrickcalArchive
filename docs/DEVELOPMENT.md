@@ -31,6 +31,8 @@ npm run test:assets
 
 asset 清单含人物真实图集和音乐名称来源证据测试；缺少相应文件时失败是缺少前置数据，不应改成伪造通过。`tools/verify_*.js` 或 `tools/verify-*.cjs` 是 Playwright CLI `run-code --filename` 函数脚本，不是普通 Node 入口。它们依赖已运行的完整资源项目，部分会清理测试浏览器的 localStorage，必须使用私有测试会话，不能连到使用者正在操作的窗口。
 
+人物布置回归：`tools/verify-placement-loading-race.cjs` 用可控骨骼加载延迟验证加载中刷新、便装切换后立即切回、拖动时页面更新及位置保存；`tools/verify-youngchun-placement.cjs` 验证迎春的直接旋转、缩放、刷新恢复和 Escape 取消。
+
 生产构建输出为 dist。游戏字体未导入时，Vite 可能报告这些运行时 URL 没有在构建时解析；这是源码发布的资源边界，不要为了消除提示把字体加入 Git。Spine 运行时较大，构建可能提示 chunk 大小；音乐分支按人物启用情况延迟加载。
 
 ## 提交与发布

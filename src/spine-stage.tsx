@@ -36,6 +36,8 @@ export default function SpineStage({
     let dead = false,
       revision = 0,
       lastSignature = '',
+      configuredSignature = '',
+      pendingApply: Promise<void> | undefined,
       frame = 0;
     const app = new Application({
       backgroundAlpha: 0,
@@ -174,18 +176,24 @@ export default function SpineStage({
           .sort((a, b) => a.order - b.order || a.slot - b.slot);
         const sortedPoses = order.map((item) => poses[item.slot]);
         const signature = JSON.stringify(sortedPoses);
-        if (signature === lastSignature) return;
-        lastSignature = signature;
-        sound.clear();
-        effects.clear();
-        sound.prepare();
-        editor.configure([], area);
-        await layer.apply(sortedPoses);
+        if (signature === configuredSignature && signature === lastSignature) return;
+        if (signature !== lastSignature) {
+          lastSignature = signature;
+          sound.clear();
+          effects.clear();
+          sound.prepare();
+          editor.configure([], area);
+          pendingApply = layer.apply(sortedPoses);
+        }
+        // A newer identical refresh must finish the pending layout registration.
+        // It invalidates this request's revision, but must not strand a visible actor.
+        await pendingApply;
         if (dead || run !== revision) return;
         editor.configure(order, area);
         block();
         const states = layer.getDiagnostics().filter((d: any) => d.kind === 'actor-state');
         if (states.length !== selected.length) throw Error('部分人物资源加载失败，请重新选择便装');
+        configuredSignature = signature;
         setError('');
       } catch (e) {
         if (!dead && run === revision) setError(String(e));
