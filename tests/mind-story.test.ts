@@ -1,0 +1,28 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {StoryPlayer,inheritedState,type StoryEpisode} from '../src/engine/story.ts';
+function player(branch=false){
+ const events={10:{Uid:10,EpisodeUid:1,NextEvent:30,HiddenEvent:20,TextType:0,TextIndex:'a',...(branch?{Branchs:[40],BranchTexts:['d']}:{} )},20:{Uid:20,EpisodeUid:1,NextEvent:0,DialogueEventType:1,TextType:0,TextIndex:'b'},30:{Uid:30,EpisodeUid:1,NextEvent:0,TextType:0,TextIndex:'c'},40:{Uid:40,EpisodeUid:1,NextEvent:0,TextType:0,TextIndex:'d'}};
+ const p=new StoryPlayer({uid:1,chapterUid:1,title:'',events,characters:{},texts:{a:'surface',b:'inner',c:'next',d:'branch'}} as StoryEpisode);p.start();return p;
+}
+test('Mind button enters the authored hidden event and revert restores its owner without duplicate log rows',()=>{
+ const p=player();p.setAuto(true);assert.equal(p.enterMind(),true);assert.equal(p.snapshot().event?.Uid,20);assert.equal(p.snapshot().auto,false);
+ assert.equal(p.revertMind(),true);assert.equal(p.snapshot().event?.Uid,10);assert.deepEqual(p.snapshot().history.map(h=>h.uid),[10,20]);
+ p.enterMind();p.completeText();p.advance();assert.equal(p.snapshot().event?.Uid,30);assert.deepEqual(p.snapshot().history.map(h=>h.uid),[10,20]);
+});
+test('normal manual advance skips optional inner thought, while Auto and source ForceAuto3 enter it',()=>{
+ const manual=player();manual.completeText();manual.advance();assert.equal(manual.snapshot().event?.Uid,30);
+ const auto=player();auto.setAuto(true);auto.completeText();auto.advance();assert.equal(auto.snapshot().event?.Uid,20);assert.equal(auto.snapshot().auto,true);
+ const force=player();force.episode.events['10'].ForceAuto=3;force.completeText();force.advance();assert.equal(force.snapshot().event?.Uid,20);
+});
+test('hidden seek finds source owner and branch completion presents the owner choices',()=>{
+ const p=player(true);p.seek(20);assert.equal(p.revertMind(),true);assert.equal(p.snapshot().event?.Uid,10);
+ p.enterMind();p.completeText();p.advance();assert.equal(p.snapshot().phase,'choice');assert.equal(p.snapshot().event?.Uid,10);p.choose(0);assert.equal(p.snapshot().event?.Uid,40);
+});
+test('hidden event inheritance includes its source owner background rather than resetting to black',()=>{
+ const p=player();p.episode.events['10'].BG=['owner_background',null];
+ assert.equal(inheritedState(p.episode,20).BG?.[0],'owner_background');
+});
+test('Previous skips the readable Hidden row and returns to the surface owner',()=>{
+ const p=player();p.enterMind();p.completeText();p.advance();assert.equal(p.snapshot().event?.Uid,30);
+ p.rewind();assert.equal(p.snapshot().event?.Uid,10);
+});

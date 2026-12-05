@@ -1,0 +1,31 @@
+{
+  "name": "trickcal-storyteller",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5174 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5174 --strictPort",
+    "test": "node tools/run-tests.mjs unit",
+    "prepare:assets": "python tools/prepare_assets.py",
+    "test:assets": "node tools/run-tests.mjs assets",
+    "test:python": "python -B -m unittest discover -s tests -p \"test_*.py\"",
+    "assets:import": "node tools/import-resources.mjs",
+    "assets:check": "node tools/check-resources.mjs",
+    "audit:publication": "node tools/audit-publication.mjs",
+    "check": "npm test && npm run build && npm run audit:publication"
+  },
+  "dependencies": {
+    "@esotericsoftware/spine-pixi": "4.1.55",
+    "pixi.js": "7.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.0.0",
+    "typescript": "5.7.3",
+    "vite": "6.4.6"
+  }
+}

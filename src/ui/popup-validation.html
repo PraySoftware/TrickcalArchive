@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>弹窗独立验证</title>
+    <style>
+      body {
+        margin: 0;
+        background: #819180;
+      }
+      canvas {
+        width: 100vw !important;
+        height: auto !important;
+        display: block;
+      }
+      nav {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        z-index: 2;
+        background: white;
+        padding: 4px;
+      }
+      button {
+        margin: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <nav id="tools"></nav>
+    <script type="module">
+      import { Application, Rectangle } from "pixi.js";
+      import { StoryPopupLayer } from "./popups.ts";
+      const [data, manifest, fonts] = await Promise.all([
+        fetch("/data/popups.json").then((r) => r.json()),
+        fetch("/data/manifest.json").then((r) => r.json()),
+        fetch("/data/fonts.json").then((r) => r.json()),
+      ]);
+      manifest.tmpFonts = fonts;
+      const app = new Application({
+        width: 2560,
+        height: 1706,
+        antialias: true,
+        background: 0x819180,
+      });
+      document.body.append(app.view);
+      app.stage.eventMode = "static";
+      app.stage.hitArea = new Rectangle(0, 0, 2560, 1706);
+      const actions = [];
+      let sceneClicks = 0;
+      const model = {
+        episodeTitle: "序章",
+        chapterNumber: "序章",
+        summary: "用于核验源预制体的剧情简介。",
+        hasNext: true,
+        speed: 1,
+        changeSpeed: 1,
+        speedOptions: [
+          { value: 2 / 3, label: "慢" },
+          { value: 1, label: "普通" },
+          { value: 2, label: "快" },
+        ],
+        changeSpeedOptions: [
+          { value: 2, label: "很慢" },
+          { value: 1.5, label: "慢" },
+          { value: 1, label: "普通" },
+          { value: 0.5, label: "快" },
+          { value: 0.1, label: "很快" },
+        ],
+        history: Array.from({ length: 12 }, (_, i) => ({
+          uid: 10 + i * 10,
+          sender: i % 2 ? "教主" : "艾尔芬",
+          text: "这是第" + (i + 1) + "条真实字体对话记录。",
+        })),
+        choices: [
+          { slot: 1, text: "继续这段旅程。" },
+          { slot: 3, text: "先停下来看看。" },
+        ],
+      };
+      const layer = new StoryPopupLayer({
+        data,
+        manifest,
+        width: 2560,
+        height: 1706,
+        onAction: (action, value) => {
+          actions.push({ action, value });
+          if (action === "close") layer.close();
+        },
+      });
+      app.stage.addChild(layer);
+      app.stage.on("pointertap", () => sceneClicks++);
+      app.ticker.add(() => layer.tick(app.ticker.deltaMS / 1000));
+      window.popupValidation = {
+        app,
+        layer,
+        actions,
+        model,
+        data,
+        manifest,
+        get sceneClicks() {
+          return sceneClicks;
+        },
+      };
+      for (const name of [
+        "history",
+        "settings",
+        "skip",
+        "end",
+        "next",
+        "choices",
+      ]) {
+        const b = document.createElement("button");
+        b.textContent = name;
+        b.onclick = () => layer.show(name, model);
+        document.querySelector("#tools").append(b);
+      }
+      await layer.show("skip", model);
+      document.body.dataset.ready = "yes";
+    </script>
+  </body>
+</html>

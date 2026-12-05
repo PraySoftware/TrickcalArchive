@@ -1,0 +1,42 @@
+{
+  "project": "storyteller",
+  "resourceRoots": [
+    "data",
+    "media"
+  ],
+  "requiredData": [
+    "loading-screen.json",
+    "catalog.json",
+    "manifest.json",
+    "ui-layout.json",
+    "locales/zh-CN.json",
+    "locales/zh-TW.json",
+    "locales/en.json",
+    "locales/ja.json",
+    "tables/DialogueCharacterMove.json",
+    "fonts.json",
+    "popups.json",
+    "tables/DialogueEmoticon.json",
+    "tables/DialogueEffect.json",
+    "transitions.json",
+    "interactions.json",
+    "builtin-fonts.json",
+    "title-animation.json",
+    "ui-text-animations.json",
+    "info-animation.json",
+    "mind-button-animation.json",
+    "mind-effects.runtime.json",
+    "ui-popup-animations.json",
+    "ui-branch-controller.json",
+    "ui-popup-chrome.json",
+    "filters/PopupCommonEffect.runtime.json"
+  ],
+  "bootData": [
+    "loading-screen.json",
+    "manifest.json",
+    "catalog.json"
+  ],
+  "optionalData": [
+    "costumes/<unitUid>.json"
+  ]
+}

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>SDF原材质验证</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body {
+        margin: 0;
+        background: #74746c;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module">
+      import { Application, Container, RenderTexture } from "pixi.js";
+      import { SdfImageView } from "./sdf-image.ts";
+      import { PrefabView } from "./prefab.ts";
+      const [manifest, layout] = await Promise.all([
+        fetch("/data/manifest.json").then((r) => r.json()),
+        fetch("/data/ui-layout.json").then((r) => r.json()),
+      ]);
+      const app = new Application({
+        width: 1600,
+        height: 1000,
+        antialias: true,
+        background: 0x74746c,
+        preserveDrawingBuffer: true,
+      });
+      document.body.append(app.view);
+      const source =
+        manifest.uiSdfs[
+          "WindowDialogue/MangaText/MangaNarrationText/Base/Base/TalkBox"
+        ];
+      const panels = [];
+      for (const [i, kind] of [
+        "regular",
+        "outline",
+        "shadow",
+        "all",
+      ].entries()) {
+        const asset = structuredClone(source);
+        for (const k of ["Regular", "Outline", "Shadow"])
+          asset.settings["Render" + k] =
+            kind === "all" || kind === k.toLowerCase() ? 1 : 0;
+        const view = await SdfImageView.create(asset);
+        view.setSize(500, 250);
+        view.position.set(130 + (i % 2) * 760, 100 + Math.floor(i / 2) * 450);
+        app.stage.addChild(view);
+        panels.push(view);
+      }
+      const pixel = (view, x, y) => {
+        const rt = RenderTexture.create({ width: 700, height: 450 });
+        const parent = new Container();
+        const old = view.position.clone();
+        view.position.set(100, 100);
+        parent.addChild(view);
+        app.renderer.render(parent, { renderTexture: rt, clear: true });
+        const data = app.renderer.extract.pixels(rt);
+        const i = ((y + 100) * 700 + x + 100) * 4;
+        const p = Array.from(data.slice(i, i + 4));
+        parent.removeChild(view);
+        view.position.copyFrom(old);
+        app.stage.addChild(view);
+        rt.destroy(true);
+        parent.destroy();
+        return p;
+      };
+      app.render();
+      window.sdfValidation = {
+        Application,
+        RenderTexture,
+        app,
+        manifest,
+        layout,
+        panels,
+        pixel,
+        PrefabView,
+        SdfImageView,
+      };
+      document.body.dataset.ready = "yes";
+    </script>
+  </body>
+</html>

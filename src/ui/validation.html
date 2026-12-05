@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>UI 独立验证</title>
+    <style>
+      body {
+        margin: 0;
+        background: #74746c;
+      }
+      canvas {
+        width: 100vw !important;
+        height: auto !important;
+        display: block;
+      }
+      pre {
+        background: #fff;
+        color: #000;
+        font: 12px monospace;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module">
+      import { Application, Rectangle } from "pixi.js";
+      import { StoryControls } from "./controls.ts";
+      import { PrefabView } from "./prefab.ts";
+      const [layout, manifest] = await Promise.all([
+        fetch("/data/ui-layout.json").then((r) => r.json()),
+        fetch("/data/manifest.json").then((r) => r.json()),
+      ]);
+      const app = new Application({
+        width: 1704,
+        height: 1136,
+        antialias: true,
+        background: 0x74746c,
+      });
+      document.body.append(app.view);
+      app.stage.eventMode = "static";
+      app.stage.hitArea = new Rectangle(0, 0, 1704, 1136);
+      manifest.tmpFonts=await fetch('/data/fonts.json').then(r=>r.json());
+      const actions = [];
+      let sceneClicks = 0;
+      const controls = new StoryControls({
+        layout,
+        manifest,
+        width: 1704,
+        height: 1136,
+        onAction: (action, value) => {
+          actions.push({ action, value });
+        },
+      });
+      app.stage.addChild(controls);
+      app.stage.on("pointerdown", () => sceneClicks++);
+      await controls.load();
+      window.uiValidation = {
+        app,
+        controls,
+        layout,
+        manifest,
+        actions,
+        PrefabView,
+        get sceneClicks() {
+          return sceneClicks;
+        },
+      };
+      document.body.dataset.ready = "yes";
+    </script>
+  </body>
+</html>

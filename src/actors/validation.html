@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>人物模块独立验证</title>
+    <style>
+      body {
+        margin: 16px;
+        font: 14px sans-serif;
+        background: #f4f4f4;
+        color: #222;
+      }
+      textarea {
+        width: 95%;
+        min-height: 120px;
+        font: 12px monospace;
+      }
+      button,
+      label {
+        margin: 8px;
+      }
+      #stage {
+        position: relative;
+        width: min(100%, 1100px);
+        aspect-ratio: 1704/1136;
+        background: #dde5de;
+      }
+      canvas {
+        width: 100% !important;
+        height: 100% !important;
+        position: absolute;
+        inset: 0;
+      }
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 380px;
+        overflow: auto;
+      }
+      button:focus-visible {
+        outline: 3px solid blue;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>人物模块独立验证</h1>
+    <p>
+      此页仅用于开发验证。粘贴使用真实资源 URL 的 ActorPose 数组；需要明确填写
+      gestures 白名单。坐标系为 1704×1136，不做动画 bounds 归一化。
+    </p>
+    <textarea id="poses" aria-label="ActorPose JSON">[]</textarea>
+    <div>
+      <button id="apply">应用姿态</button><button id="clear">清空</button
+      ><label><input id="enabled" type="checkbox" checked />允许互动</label
+      ><label><input id="blocked" type="checkbox" />UI 阻挡</label
+      ><label><input id="paused" type="checkbox" />暂停时钟</label
+      ><button id="inspect">刷新诊断</button>
+    </div>
+    <p id="status" role="status">尚未加载人物</p>
+    <div id="stage"></div>
+    <pre id="output"></pre>
+    <script type="module">
+      import { Application, Rectangle } from "pixi.js";
+      import { ActorLayer } from "./ActorLayer.ts";
+      const host = document.querySelector("#stage"),
+        output = document.querySelector("#output"),
+        status = document.querySelector("#status");
+      const app = new Application({
+        width: 1704,
+        height: 1136,
+        antialias: true,
+        backgroundAlpha: 0,
+        resolution: Math.min(devicePixelRatio, 2),
+        autoDensity: true,
+      });
+      host.append(app.view);
+      const events = [];
+      let sceneClicks = 0;
+      const layer = new ActorLayer({
+        onInteraction: (e) => {
+          events.push(e);
+          inspect();
+        },
+        onSpineEvent: (e) => {
+          events.push({ type: "spine", ...e });
+          inspect();
+        },
+      });
+      app.stage.eventMode = "static";
+      app.stage.hitArea = new Rectangle(0, 0, 1704, 1136);
+      app.stage.addChild(layer);
+      app.stage.on("pointerdown", () => {
+        sceneClicks++;
+        inspect();
+      });
+      function inspect() {
+        output.textContent = JSON.stringify(
+          {
+            sceneClicks,
+            events: events.slice(-40),
+            diagnostics: layer.getDiagnostics(),
+          },
+          null,
+          2,
+        );
+      }
+      document.querySelector("#apply").onclick = async () => {
+        try {
+          const poses = JSON.parse(document.querySelector("#poses").value);
+          if (!Array.isArray(poses)) throw Error("必须是数组");
+          await layer.apply(poses);
+          status.textContent = "加载结束，请检查诊断中的缺失能力和失败项";
+          inspect();
+        } catch (error) {
+          status.textContent = String(error);
+        }
+      };
+      document.querySelector("#clear").onclick = () => {
+        layer.clear();
+        events.length = 0;
+        inspect();
+      };
+      document.querySelector("#enabled").onchange = (e) =>
+        layer.setInteractionsEnabled(e.target.checked);
+      document.querySelector("#blocked").onchange = (e) =>
+        layer.setBlocked(e.target.checked);
+      document.querySelector("#inspect").onclick = inspect;
+      app.ticker.add(() => {
+        if (!document.querySelector("#paused").checked)
+          layer.tick(app.ticker.deltaMS / 1000);
+      });
+      window.addEventListener(
+        "beforeunload",
+        () => {
+          layer.destroy({ children: true });
+          app.destroy(true, {
+            children: true,
+            texture: false,
+            baseTexture: false,
+          });
+        },
+        { once: true },
+      );
+      window.actorValidation = { app, layer, events, inspect };
+      inspect();
+    </script>
+  </body>
+</html>

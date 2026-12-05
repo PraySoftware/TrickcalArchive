@@ -1,0 +1,83 @@
+import {preparedAudioURL} from './prepared-media.ts';
+export interface AudioPort extends EventTarget {
+  src:string;volume:number;loop:boolean;currentTime:number;duration:number;
+  readonly paused?:boolean;readonly ended?:boolean;
+  readonly readyState?:number;
+  play():Promise<void>;pause():void;
+}
+type Pending={remaining:number;run:()=>void};
+export const VOICE_INTERRUPTED_EVENT='voice-interrupted';
+export class AudioDirector {
+  private sources:Record<string,string>;
+  private voiceSources?:Record<string,string>;
+  private factory:()=>AudioPort;
+  private bgm:AudioPort|null=null;
+  private bgmName='';
+  private voice:AudioPort|null=null;
+  private effects:AudioPort[]=[];
+  private pending:Pending[]=[];
+  private generation=0;
+  private volumes={bgm:.25,voice:.5,sfx:.5};
+  private gains=new WeakMap<AudioPort,{channel:'bgm'|'voice'|'sfx';gain:number}>();
+  private finished=new WeakSet<AudioPort>();
+  private resumeSounds=new Set<AudioPort>();
+  private blocked=new Set<AudioPort>();
+  private active=new Set<AudioPort>();
+  private suspended=false;
+  readonly diagnostics:string[]=[];
+  constructor(sources:Record<string,string>,factory:()=>AudioPort=()=>new Audio()){
+    this.sources=sources;this.factory=factory;
+  }
+  private make(name:string,channel:'bgm'|'voice'|'sfx',gain=1):AudioPort|null {
+    const url=(channel==='voice'?this.voiceSources??this.sources:this.sources)[name];if(!url){this.diagnostics.push(`缺少音频：${name}`);return null;}
+    // SFX and voices are one-shot, including authored SFXLoop requests.
+    const sound=this.factory();sound.src=preparedAudioURL(url);sound.volume=Math.max(0,Math.min(1,this.volumes[channel]*gain));sound.loop=channel==='bgm';
+    this.active.add(sound);this.gains.set(sound,{channel,gain});sound.addEventListener('ended',()=>{this.finished.add(sound);this.active.delete(sound);this.resumeSounds.delete(sound);this.blocked.delete(sound);this.effects=this.effects.filter(s=>s!==sound);},{once:true});
+    if(this.suspended)this.resumeSounds.add(sound);else void sound.play().catch(e=>{if(!this.active.has(sound)||e?.name==='AbortError')return;this.blocked.add(sound);this.diagnostics.push(`音频播放受阻：${name} ${String(e)}`);});return sound;
+  }
+  enter(event:Record<string,unknown>,_epoch:number,onDuration:(seconds:number)=>void){
+    const generation=++this.generation;this.pending=[];
+    if(this.voice)this.stopCue(this.voice);this.voice=null;
+    for(const sound of this.effects){this.active.delete(sound);sound.pause();this.resumeSounds.delete(sound);this.blocked.delete(sound);}this.effects=[];
+    const bgm=String(event.BGM??'');
+    if(bgm&&bgm!==this.bgmName){
+      if(this.bgm){this.active.delete(this.bgm);this.bgm.pause();this.resumeSounds.delete(this.bgm);this.blocked.delete(this.bgm);}this.bgm=this.make(bgm,'bgm',Number(event.BGMVolume??1));this.bgmName=bgm;
+    }else if(this.bgm){this.gains.set(this.bgm,{channel:'bgm',gain:Number(event.BGMVolume??1)});this.bgm.volume=this.volumes.bgm*Number(event.BGMVolume??1);}
+    const voice=String(event.Voice??'');
+    if(voice){
+      this.voice=this.make(voice,'voice',Number(event.VoiceVolume??1));
+      const audio=this.voice;
+      audio?.addEventListener('loadedmetadata',()=>{if(this.generation===generation&&this.voice===audio&&Number.isFinite(audio.duration))onDuration(audio.duration);},{once:true});
+    }
+    const sfx=Array.isArray(event.SFX)?event.SFX:[];
+    const delays=Array.isArray(event.SFXDelay)?event.SFXDelay:[];
+    const volumes=Array.isArray(event.SFXVolume)?event.SFXVolume:[];
+    sfx.forEach((name,index)=>{
+      if(typeof name!=='string'||!name)return;
+      const run=()=>{if(this.generation===generation){const sound=this.make(name,'sfx',Number(volumes[index]??1));if(sound)this.effects.push(sound);}};
+      const delay=Number(delays[index]??0);if(delay>0)this.pending.push({remaining:delay,run});else run();
+    });
+  }
+  tick(dt:number){const due:Pending[]=[];this.pending=this.pending.filter(p=>{p.remaining-=dt;if(p.remaining<=0){due.push(p);return false;}return true;});for(const p of due)p.run();}
+  playCue(key:string,channel:'sfx'|'voice'='sfx'){if(channel==='voice')return this.replayVoice(key);const sound=this.make(key,channel);if(sound)this.effects.push(sound);return sound;}
+  /** Voice replay shares the native voice channel without restarting the event/BGM. */
+  replayVoice(key:string,gain=1,onDuration?:(seconds:number)=>void):AudioPort|null {
+    if(!(this.voiceSources??this.sources)[key]){this.diagnostics.push(`缺少音频：${key}`);return null;}
+    if(this.voice){this.stopCue(this.voice);this.voice=null;}
+    this.voice=this.make(key,'voice',Number.isFinite(gain)?Math.max(0,Math.min(1,gain)):1);
+    const sound=this.voice;if(sound&&onDuration)sound.addEventListener('loadedmetadata',()=>{if(this.voice===sound&&Number.isFinite(sound.duration))onDuration(sound.duration);},{once:true});
+    if(sound&&onDuration)sound.addEventListener('error',()=>{if(this.voice===sound)onDuration(0);},{once:true});
+    if(sound&&onDuration)sound.addEventListener(VOICE_INTERRUPTED_EVENT,()=>onDuration(0),{once:true});
+    return sound;
+  }
+  setVoiceSources(sources?:Record<string,string>){
+    if(this.voice)this.stopCue(this.voice);this.voiceSources=sources;
+  }
+  addSources(sources:Record<string,string>){Object.assign(this.sources,sources);}
+  stopCue(sound:AudioPort){const wasActive=this.active.delete(sound);if(this.voice===sound)this.voice=null;this.resumeSounds.delete(sound);this.blocked.delete(sound);this.effects=this.effects.filter(s=>s!==sound);sound.pause();if(wasActive&&this.gains.get(sound)?.channel==='voice')sound.dispatchEvent(new Event(VOICE_INTERRUPTED_EVENT));}
+  setVolumes(volumes:Partial<typeof this.volumes>){for(const key of ['bgm','voice','sfx'] as const)if(Number.isFinite(volumes[key]))this.volumes[key]=Math.max(0,Math.min(1,volumes[key]!));for(const sound of [this.bgm,this.voice,...this.effects]){if(!sound)continue;const gain=this.gains.get(sound);if(gain)sound.volume=Math.max(0,Math.min(1,this.volumes[gain.channel]*gain.gain));}}
+  pause(){if(this.suspended)return;this.suspended=true;for(const sound of [this.bgm,this.voice,...this.effects])if(sound){if(!sound.paused&&!sound.ended&&!this.finished.has(sound))this.resumeSounds.add(sound);sound.pause();}}
+  resume(){if(!this.suspended)return;this.suspended=false;for(const sound of this.resumeSounds)if(this.active.has(sound)&&!sound.ended&&!this.finished.has(sound))void sound.play().catch(error=>{if(this.active.has(sound)&&error?.name!=='AbortError')this.blocked.add(sound);});this.resumeSounds.clear();}
+  unlock(){if(this.suspended)return;for(const sound of this.blocked)if(!this.finished.has(sound))void sound.play().then(()=>this.blocked.delete(sound)).catch(()=>{});}
+  stop(){this.generation++;this.pending=[];if(this.voice)this.stopCue(this.voice);this.active.clear();this.pause();this.resumeSounds.clear();this.blocked.clear();this.suspended=false;this.bgm=null;this.voice=null;this.effects=[];this.bgmName='';}
+}
