@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {parseArgs} from 'node:util';
 import {chromium} from 'playwright';
+import {storyDirectoryEpisodes} from '../src/test-site/model.ts';
 import {MoveTimeline} from '../src/render/moves.ts';
 const {values}=parseArgs({options:{pack:{type:'string'},url:{type:'string'},channel:{type:'string',default:'chrome'}}});
 if(!values.pack||!values.url)throw Error('Required: --pack <private-pack> --url <site-base-url>');
@@ -76,7 +77,13 @@ try{
   try{await page.evaluate(async url=>{const r=await fetch(url);if(!r.ok)throw Error('HTTP '+r.status);const b=await createImageBitmap(await r.blob());if(!b.width||!b.height)throw Error('Empty image');b.close()},mounted('/'+rel));}catch(error){imageFailures.push({file:rel,error:String(error)})}
  }
  if(imageFailures.length)throw Error('Image decode failed; catalog was not replaced: '+JSON.stringify(imageFailures));
- const report={version:1,generatedAt:new Date().toISOString(),episodes:accepted.sort((a,b)=>Number(a.category)-Number(b.category)||a.order-b.order||a.uid-b.uid),audit:{candidates:prepared.audit.candidates,accepted:accepted.length,rejected:rejected.length}};
+ const listed=storyDirectoryEpisodes(accepted);
+ const admissionSnapshot=path.join(root,'audit/admitted-replays.json');
+ if(!fs.existsSync(admissionSnapshot))write(admissionSnapshot,{...prepared,episodes:accepted});
+ const listedIds=new Set(listed.map(e=>e.uid));
+ const shortRows=accepted.filter(e=>!listedIds.has(e.uid)&&(Number(e.category)===105||e.kind==='interaction-short'));
+ if(shortRows.length||!fs.existsSync(path.join(root,'data/short-dialogues.json')))write(path.join(root,'data/short-dialogues.json'),{version:1,generatedAt:new Date().toISOString(),episodes:shortRows,directoryListed:false});
+ const report={version:1,generatedAt:new Date().toISOString(),episodes:listed.sort((a,b)=>Number(a.category)-Number(b.category)||a.order-b.order||a.uid-b.uid),audit:{candidates:prepared.audit.candidates,accepted:listed.length,rejected:rejected.length,resourceAccepted:accepted.length,excludedFromStoryDirectory:accepted.length-listed.length}};
  write(path.join(root,'audit/verification.json'),{...report.audit,generatedAt:report.generatedAt,scope:'All candidate dependency closures, full text/voice pairs, Spine binary/atlas/image decoding, skin/motion compatibility. Not a per-line visual fidelity certification.',rejected,spines:probeResults});
  write(path.join(root,'audit/files-sha256.json'),Object.fromEntries(fileDigests));
  if(!accepted.length)throw Error('No admitted episodes; catalog remains unavailable');

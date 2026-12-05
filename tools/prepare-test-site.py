@@ -3,6 +3,7 @@
 Inputs are the version-matched research exports and an existing prepared UI pack.
 The resulting candidates are NOT published until verify-test-site.mjs admits them.
 """
+from story_listing import classify_story
 from pathlib import Path
 from urllib.parse import unquote
 from functools import lru_cache
@@ -261,6 +262,10 @@ class Builder:
                  'order': (ch.get('order') or 0)*1000 + (meta.get('order') or 0),
                  'languages': [{'story': lang, 'voice': voice} for lang, missing in check['missing_text'].items() if missing == 0 for voice in voices],
                  'catalog': f'/data/entries/{eid}/catalog.json', 'manifest': f'/data/entries/{eid}/manifest.json'}
+        listing = classify_story(category, ch, meta, self.locales)
+        if not listing['listed']:
+            raise ValueError('Episode is outside the story directory: ' + listing['reason'])
+        entry.update({k:v for k,v in listing.items() if k not in ['listed','reason']})
         if not entry['languages']:
             raise ValueError('No complete language pair')
         player_catalog = {'chapters': [{'uid': check['chapter'], 'title': ch['name'], 'titleKey': ch.get('titleKey'), 'episodes': [
@@ -308,15 +313,20 @@ class Builder:
                 registry['skins'][str(skin['Uid'])] = {'unitUid': uid, 'skinKey': skin['SkinKey'], 'sprite': export(skin.get('SkinIcon') or native_icon)}
         manifest['historyPortraits'] = registry
 
+    def listing(self, eid):
+        category, chapter, episode = self.meta[eid]
+        return classify_story(category, chapter, episode, self.locales)
+
     def run(self, limit, retry_rejected=False):
         write(self.out / 'data/test-catalog.json', {'version': 1, 'generatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'episodes': [], 'status': 'preparing'})
         self.common()
         self.chapter_episodes = collections.defaultdict(dict)
+        self.excluded = []
         candidates = [(eid, c) for eid, c in self.checks.items() if c['passes_exports']['anyText_anyVoice']]
         if retry_rejected:
             prior = read(self.out / 'audit/candidates.json')
             old_audit = read(self.out / 'audit/preparation.json')
-            self.entries = prior['episodes']
+            self.entries = [e for e in prior['episodes'] if self.listing(str(e['uid']))['listed']]
             self.assets = old_audit['assets']
             self.requirements = old_audit['requirements']
             for entry in self.entries:
@@ -328,6 +338,10 @@ class Builder:
         if limit:
             candidates = candidates[:limit]
         for i, (eid, c) in enumerate(candidates):
+            listing = self.listing(eid)
+            if not listing['listed']:
+                self.excluded.append({'uid':int(eid), **listing})
+                continue
             try:
                 self.entries.append(self.episode(eid, c))
             except (ValueError, FileNotFoundError, KeyError, wave.Error) as exc:
@@ -343,9 +357,9 @@ class Builder:
             # A minimal empty catalog prevents lazy settings from issuing a spurious 404.
             write(self.out / f'data/costumes/{uid}.json', {'unitUid': int(uid), 'names': {k: uid for k in self.locales}, 'outfits': [], 'ui': {}})
         report = {'version': 1, 'generatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'episodes': self.entries,
-                  'audit': {'candidates': len(candidates) + (len(prepared_ids) if retry_rejected else 0), 'prepared': len(self.entries), 'rejected': len(self.rejected)}}
+                  'audit': {'candidates': len(candidates) + (len(prepared_ids) if retry_rejected else 0), 'prepared': len(self.entries), 'rejected': len(self.rejected), 'excluded': len(self.excluded)}}
         write(self.out / 'audit/candidates.json', report)
-        write(self.out / 'audit/preparation.json', {'rejected': self.rejected, 'requirements': self.requirements, 'assets': self.assets})
+        write(self.out / 'audit/preparation.json', {'rejected': self.rejected, 'excluded': self.excluded, 'requirements': self.requirements, 'assets': self.assets})
         # Do not replace the public catalog: only the verifier can admit candidates.
         print('PREPARED', report['audit'], '->', self.out, flush=True)
 

@@ -76,3 +76,7 @@ npx wrangler@4.98.0 pages deploy ../../.pages-build/site --project-name trickcal
 ```
 
 Production branch is `storyteller`; deployment is a verified direct upload because the game resource pack is intentionally outside Git. The Pages project has the MEDIA binding in both production and preview. Bind the custom domain only after preview passes; preserve unrelated DNS/routes. Verify308, JSON200/404, MIME, locale behavior, player navigation, representative rendering, audio user gestures and Range206. Keep previous frontend Pages deployment, replica Pages deployment/versioned media paths, media Worker version and private resource manifest as the rollback tuple. Never delete live/rollback media files.
+
+## Catalog classification updates
+
+A directory-only update does not require republishing unchanged media or changing Worker secrets. Run `tools/classify-test-catalog.py --research-root <research> --pack <private-pack> --write`, verify the corrected directory, then build a new frontend Pages artifact with that pack. Keep the admitted resource total separate from the visible story total: untitled interaction lines in category105 must not inflate affinity-story counts. The immutable original admission list is retained in audit/. Data JSON and its updated audit remain private release inputs, never Git content.

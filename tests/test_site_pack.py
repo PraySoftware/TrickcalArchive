@@ -1,6 +1,8 @@
 import importlib.util
+import sys
 from pathlib import Path
 import json, math, tempfile, unittest, wave
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 SPEC = importlib.util.spec_from_file_location('site_pack', Path(__file__).resolve().parents[1] / 'tools/prepare-test-site.py')
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)

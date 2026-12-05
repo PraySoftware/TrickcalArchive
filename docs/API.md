@@ -222,3 +222,11 @@ interface ActorAsset {
 `storyteller.languages.v1` 在 localStorage 保存 `{ui,story,voice}`；速度、音量、剧情历史和便装选择的当前实现主要是当前页面会话状态，不应假称全部持久化。已准备资源由 BrowserResources/Pixi 及浏览器缓存复用；这不是后端云同步，也不是跨所有浏览器永久缓存保证。
 
 详细加载、角色和UI模块是内部接口。集成时以源类型为准，不直接修改私有Map、轨道或加载revision；使用场景入口保持事件、视觉、音频及取消逻辑一致。
+
+## 剧情目录与互动台词的边界
+
+目录的亲密度剧情对应游戏内有正式篇名、角色章节入口和原生解锁条件的“使徒剧情”。`kind=affinity-story` 保留原 `category=104`，附带 `officialTitleKey`、`nativeCategoryTitle`、`heroUid`、`affinityLevel`（第一篇按持有角色解锁时为 null）。准备时核对原生 ChapterInfo、AllEpisodeInfo 与本地化键，不以“片段1”、正文摘句或 UID 推算替代正式标题。
+
+无正式篇名的 `category=105` 是宴会厅等互动短对话，不计入剧情目录数量。已准备的记录保留于私有资源包的 `data/short-dialogues.json`；`data/affinity-story-index.json` 列出正式篇名、解锁条件和回放准备状态。前端兼容过滤旧目录中误标为亲密度剧情的 category105。
+
+已有资源包可运行 `python tools/classify-test-catalog.py --research-root <研究目录> --pack <私有资源包> --write` 修正索引；原通过资源检查的列表保留在 `audit/admitted-replays.json`。该命令只修正分类，不绕过媒体/演出准入，也不会修改媒体文件。

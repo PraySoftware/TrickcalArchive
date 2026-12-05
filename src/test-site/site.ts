@@ -1,6 +1,6 @@
 import './site.css';
 import {textLanguages,voiceLanguages,LanguageSettings,LANGUAGE_STORAGE_KEY,type LanguagePreferences} from '../engine/languages.ts';
-import {browserPreferences,selectPlayback,playerURL,type SiteCatalog,type SiteEpisode} from './model.ts';
+import {browserPreferences,selectPlayback,playerURL,storyDirectoryEpisodes,type SiteCatalog,type SiteEpisode} from './model.ts';
 const root=document.querySelector<HTMLDivElement>('#site')!,base=import.meta.env.BASE_URL;
 let catalog:SiteCatalog|undefined,frame:HTMLIFrameElement|undefined,lastFocus:HTMLElement|undefined;
 const copy={
@@ -41,5 +41,5 @@ function showDirectory(){frame?.remove();frame=undefined;playerHost.replaceChild
  try{const saved=localStorage.getItem(LANGUAGE_STORAGE_KEY);if(saved)prefs=new LanguageSettings(saved).value}catch{}render();const href=lastFocus?.getAttribute('href');void exiting.then(()=>{if(href&&playerHost.hidden)[...list.querySelectorAll<HTMLAnchorElement>('.story-card')].find(a=>a.getAttribute('href')===href)?.focus();});}
 function route(){const raw=new URLSearchParams(location.search).get('episode');if(raw){const e=catalog?.episodes.find(e=>String(e.uid)===raw);if(e)showReplay(e);else{showDirectory();status.textContent=copy[prefs.ui].empty}}else showDirectory()}
 window.addEventListener('popstate',route);
-async function load(){try{const response=await fetch(base+'data/test-catalog.json',{cache:'no-cache'});if(!response.ok)throw Error(String(response.status));const value=await response.json();if(value.version!==1||!Array.isArray(value.episodes)||!value.episodes.every((e:SiteEpisode)=>Number.isSafeInteger(e.uid)&&e.uid>0&&e.languages?.length))throw Error('Invalid catalog');catalog=value;render();route()}catch(error){status.textContent=copy[prefs.ui].fail;const b=node('button',copy[prefs.ui].retry);b.onclick=()=>{b.remove();void load()};status.append(' ',b);console.error(error)}}
+async function load(){try{const response=await fetch(base+'data/test-catalog.json',{cache:'no-cache'});if(!response.ok)throw Error(String(response.status));const value=await response.json();if(value.version!==1||!Array.isArray(value.episodes)||!value.episodes.every((e:SiteEpisode)=>Number.isSafeInteger(e.uid)&&e.uid>0&&e.languages?.length))throw Error('Invalid catalog');catalog={...value,episodes:storyDirectoryEpisodes(value.episodes)};render();route()}catch(error){status.textContent=copy[prefs.ui].fail;const b=node('button',copy[prefs.ui].retry);b.onclick=()=>{b.remove();void load()};status.append(' ',b);console.error(error)}}
 render();void load();
