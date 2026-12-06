@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Container} from 'pixi.js';
-import {evaluateUnityCurve,EffectLayer} from '../src/render/effects.ts';
+import {evaluateUnityCurve,effectCueScale,EffectLayer} from '../src/render/effects.ts';
 import {sampleFilterParticles,type FilterDefinition,type FilterEmitter} from '../src/render/filters.ts';
 import * as filters from '../src/render/filters.ts';
 
@@ -104,6 +104,12 @@ test('source RotationBySpeedModule integrates the authored speed range',()=>{
   (e.particle.InitialModule as Record<string,unknown>).startSpeed=constant(10);
   e.particle.RotationBySpeedModule={enabled:true,range:{x:0,y:10},curve:constant(2)};
   assert.equal(sampleFilterParticles(d,.25)[0].rotation,-.5);
+});
+
+test('UI effect definitions use their authored 100x pixel scale with a 0.01 view scale',()=>{
+  assert.equal(effectCueScale(1,0,0),.01);
+  assert.equal(effectCueScale(0,2,0),.02);
+  assert.equal(effectCueScale(1,0,2),100);
 });
 
 test('source ClampVelocityModule caps the integrated speed before projection',()=>{
