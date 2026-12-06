@@ -26,6 +26,18 @@ def write(path, data):
     os.replace(temp, path)
 
 
+def native_skin_default(character_type, skin_row=None):
+    """DialogueHeroModel.IsBattleStanding covers types 1/3/4/5; monsters use Skin_None."""
+    battle = character_type in [1, 3, 4, 5]
+    if skin_row:
+        value = skin_row.get('SpineBattleSkinName' if battle else 'SpineStandingSkinName')
+        if value:
+            return value
+    if character_type in [4, 5]:
+        return 'Skin_None'
+    return 'Normal' if character_type in [0, 2] else 'Shadow_Off'
+
+
 def audio_logical_path(rows, kind, name):
     """Choose the native container prefix from the resolved bundle, not the event field name."""
     sources = [row['source'].lower() for row in rows]
@@ -359,7 +371,7 @@ class Builder:
                     if skinrow:
                         manifest['actorSkinUids'][variant]=skinrow['Uid']
                         manifest['animationBlending'][str(skinrow['Uid'])]=[r for r in self.blending if r['SkinUid']==skinrow['Uid']]
-                        manifest['actorSkinDefaults'][variant]=skinrow.get('SpineBattleSkinName' if int(typ) in [1,3] else 'SpineStandingSkinName') or ('Normal' if int(typ) in [0,2,4,5] else 'Shadow_Off')
+                    manifest['actorSkinDefaults'][variant]=native_skin_default(int(typ), skinrow)
                     row = self.heroes.get(uid) or self.npcs.get(uid)
                     hero = uid in self.heroes
                     name = self.locales['zh-CN'].get(row[14 if hero else 2], uid) if row else uid
@@ -389,7 +401,7 @@ class Builder:
                     raise ValueError('No actor route: ' + str(uid))
                 animation = (f.get('Motions') or [None]*7)[slot] or 'Idle_1'
                 variant=json.dumps([typ,int(uid),source_skin],separators=(',',':'))
-                default='Normal' if typ in [0,2,4,5] else 'Shadow_Off'
+                default=native_skin_default(typ)
                 skin = (f.get('Skins') or [None]*7)[slot] or manifest['actorSkinDefaults'].get(variant) or default
                 requirements.append({'asset': aid, 'animation': animation, 'frameMotion':True,'characterType':typ, 'skin': skin, 'skinFallbacks':[default,'default']})
         self.portraits(ep, manifest)

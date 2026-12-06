@@ -1,6 +1,9 @@
 import importlib.util
 from pathlib import Path
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / 'tools'))
 
 spec = importlib.util.spec_from_file_location('prepare_test_site', Path(__file__).parents[1] / 'tools/prepare-test-site.py')
 m = importlib.util.module_from_spec(spec)
@@ -24,6 +27,15 @@ class PrepareTestSiteTest(unittest.TestCase):
         self.assertEqual(m.audio_logical_path(general, 'SFX', 'SFX_DoorOpen'), 'Audio/SFX/SFX_DoorOpen')
         self.assertEqual(m.audio_logical_path(bgm, 'SFX', 'BGM_Story_Loop'), 'Audio/BGM/BGM_Story_Loop')
         self.assertEqual(m.audio_logical_path(bgm, 'BGM', 'BGM_Story_Loop'), 'Audio/BGM/BGM_Story_Loop')
+
+    def test_native_skin_default_covers_battle_standing_monster_types(self):
+        self.assertEqual(m.native_skin_default(0), 'Normal')
+        self.assertEqual(m.native_skin_default(1), 'Shadow_Off')
+        self.assertEqual(m.native_skin_default(2), 'Normal')
+        self.assertEqual(m.native_skin_default(3), 'Shadow_Off')
+        self.assertEqual(m.native_skin_default(4), 'Skin_None')
+        self.assertEqual(m.native_skin_default(5), 'Skin_None')
+        self.assertEqual(m.native_skin_default(4, {'SpineBattleSkinName': 'Skin_Cool'}), 'Skin_Cool')
 
 
 if __name__ == '__main__':

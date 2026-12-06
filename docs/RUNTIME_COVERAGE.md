@@ -18,18 +18,17 @@
 - 研究输入：`TrickcalRevive`（1.7.0 剧情表、资源 SQLite、Spine manifest、`main_story_recovery/s1`）。
 - 私有资源包：`TrickcalStoryteller-runtime-resources`。
 - 本轮准备：2,656 候选 → **634 已准备** / 37 准备拒绝 / 1,985 排除（非剧情目录）。
-- 浏览器全量准入：219 个唯一 Spine 资产解码，**628 通过** / 43 拒绝（37 准备拒绝 + 6 真实解码/能力检查）。
-- 目录：628 段、12 个分类；`excludedFromStoryDirectory=0`。
+- 浏览器全量准入：219 个唯一 Spine 资产解码，**631 通过** / 40 拒绝（37 准备拒绝 + 3 真实解码/能力检查）。
+- 目录：631 段、12 个分类；`excludedFromStoryDirectory=0`。
 - 报告文件：`audit/verification.json`、`audit/files-sha256.json`、`audit/admitted-replays.json`、`data/test-catalog.json`。
 
-## 剩余拒绝（43）
+## 剩余拒绝（40）
 
 | 原因 | 数量 | 处理 |
 |---|---|---|
 | 特效无转换 runtime | 20 | 战斗 UIParticle 投影尚未建立（`FX_Rude_Skill_1_Roar` 等），保持拒绝 |
 | 源音频缺失 | 15 | Ner/Velvet/Butter/Ed/Renewa 等源文件不存在，保持拒绝 |
 | 滤镜无转换 runtime | 2 | `Confetti_1` / `1st_Aniversary` 使用 Mesh render mode 4 或 TrailModule |
-| 缺原生皮肤候选 | 3 | `d5b1…/Normal`、`eef2…/Normal` 未在 manifest 中建立 |
 | 缺移动动画 | 1 | `Serious_4` 不在对应骨骼 |
 | 未知移动键 | 1 | `OutSideLeft` 原生函数 0x799e98c 仅导出到 opaque helper，未恢复可执行合同 |
 | Spine 解码 | 1 | `BOdy` 区域在 atlas 中缺失（源资产内部不一致） |
@@ -40,14 +39,15 @@
 - 空白 `Voice` / `Reaction`：按无语音处理，不再生成带尾随空格的路径。
 - 历史头像：无图标的 NPC 不再强制导出空头像。
 - 粒子：实现 `NoiseModule` 与 `RotationBySpeedModule`；OldTV 原始 GLSL 已可准入；`Fire_1` 因此通过。Noise 使用确定性平滑晶格，不宣称与 Unity 内核逐位一致。
+- 怪物皮肤：类型 4/5 属于 `IsBattleStanding`，没有 `AllSkinInfo` 默认行时使用骨骼自带的 `Skin_None`，恢复 101003002/003/005 三段。
 - 准入快照：`admitted-replays.json` 只在新一轮准备时刷新，分类脚本不会覆盖它。
 
 ## 验证
 
 - `npm test`：353 通过。
-- `python -B -m unittest discover -s tests -p "test_*.py"`：49 通过（1 skip）。
+- `python -B -m unittest discover -s tests -p "test_*.py"`：50 通过（1 skip）。
 - `npm run build`：通过。
-- `npm run verify:site -- --pack … --url http://127.0.0.1:5194/trickcal/`：`ADMITTED {"candidates":2656,"accepted":628,"rejected":43,"resourceAccepted":628,"excludedFromStoryDirectory":0}`。
+- `npm run verify:site -- --pack … --url http://127.0.0.1:5194/trickcal/`：`ADMITTED {"candidates":2656,"accepted":631,"rejected":40,"resourceAccepted":631,"excludedFromStoryDirectory":0}`。
 - 独立浏览器抽查：10 段（101/104/107/114/116 各首尾），0 pageerror、0 HTTP ≥400、0 not-ready；截图在 `TrickcalArchive-release-tools/output/runtime-browser-recheck/`。
 
 ## 仍未证明
