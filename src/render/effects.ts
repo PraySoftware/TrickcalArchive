@@ -1,5 +1,5 @@
 import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
-import {Assets, Container, Sprite, Texture, Rectangle, type IDestroyOptions} from 'pixi.js';
+import {Assets, Container, Graphics, Sprite, Texture, Rectangle, type IDestroyOptions} from 'pixi.js';
 import {Spine} from '@esotericsoftware/spine-pixi';
 import type {ActorAsset} from '../actors/ActorLayer.ts';
 
@@ -18,6 +18,9 @@ export interface EffectLayerOptions {
   createParticle?:(resource:string,cue:EmoticonCue)=>Promise<EmoticonPlayback>;
   particleDefinitions?:Record<string,CartoonBoomDefinition|import('./filters.ts').FilterDefinition>;
   onSound?:(key:string)=>void;
+  screenOverlay?:Container;
+  width?:number;
+  height?:number;
 }
 type Event=Record<string,unknown>;
 const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
@@ -230,7 +233,18 @@ export class EffectLayer extends Container {
       scheduled.playback=playback;const {cue}=scheduled;
       playback.view.position.set(cue.x,cue.y);const assetScale=particle?1:(asset.scale??1);playback.view.scale.set(cue.scaleX*assetScale,cue.scaleY*assetScale);
       playback.view.rotation=cue.rotation;playback.view.visible=false;playback.view.eventMode='none';
-      this.addChild(playback.view);this.advance(scheduled);
+      const focus=particle&&String(cue.animation).includes('Cartoon_Focus');
+      if(focus&&this.options.screenOverlay){
+        this.addChild(playback.view);
+        playback.view.updateTransform();
+        const matrix=playback.view.worldTransform.clone();
+        this.removeChild(playback.view);
+        const overlay=this.options.screenOverlay,width=this.options.width??1440,height=this.options.height??810;
+        overlay.addChild(playback.view);matrix.decompose(playback.view.transform);
+        const mask=new Graphics();mask.beginFill(0xffffff);mask.drawRect(-10,-10,width+20,height+20);mask.beginHole();mask.drawEllipse(width*.5,height*.5,width*.36,height*.40);mask.endHole();mask.endFill();
+        overlay.addChild(mask);playback.view.mask=mask;(playback.view as Container & {__focusMask?:Graphics}).__focusMask=mask;
+      }else this.addChild(playback.view);
+      this.advance(scheduled);
     })).then(()=>{});
   }
   private advance(scheduled:Scheduled){
@@ -253,7 +267,7 @@ export class EffectLayer extends Container {
   private finish(scheduled:Scheduled){
     if(scheduled.finished)return;scheduled.finished=true;
     const playback=scheduled.playback;scheduled.playback=undefined;
-    if(playback){playback.view.removeFromParent();playback.dispose();}
+    if(playback){const mask=(playback.view as Container & {__focusMask?:Graphics}).__focusMask;if(mask){playback.view.mask=null;mask.destroy();}playback.view.removeFromParent();playback.dispose();}
   }
   tick(dtSeconds:number){
     if(this.dead||!Number.isFinite(dtSeconds)||dtSeconds<0)return;

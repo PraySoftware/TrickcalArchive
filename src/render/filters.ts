@@ -1,5 +1,5 @@
 import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
-import {Assets,BLEND_MODES,Container,DRAW_MODES,Graphics,Sprite,SimpleMesh,Texture,Rectangle,Matrix,type IDestroyOptions} from 'pixi.js';
+import {Assets,BLEND_MODES,Container,DRAW_MODES,Sprite,SimpleMesh,Texture,Rectangle,Matrix,type IDestroyOptions} from 'pixi.js';
 import {evaluateUnityCurve,type UnityMinMaxCurve} from './effects.ts';
 import {createNativeParticleMesh,type NativeParticleMesh} from './native-particle-material.ts';
 
@@ -294,8 +294,6 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
   const urls=[...new Set(definition.emitters.flatMap(e=>[...e.sprites.map(s=>s.url),...(e.material.textureUrl?[e.material.textureUrl]:[])]))],textures=new Map<string,Texture>(),frames=new Map<string,Texture>();
   await Promise.all(urls.map(async url=>textures.set(url,await Assets.load<Texture>(url))));
   const view=new Container();view.eventMode='none';const sprites:(Sprite|NativeParticleMesh|SimpleMesh)[]=[];
-  const focusMask=definition.id.includes('Cartoon_Focus')?new Graphics():undefined;
-  if(focusMask){focusMask.beginFill(0xffffff);focusMask.drawRect(-20000,-20000,40000,40000);focusMask.beginHole();focusMask.drawEllipse(0,0,2000,1100);focusMask.endHole();focusMask.endFill();view.addChild(focusMask);view.mask=focusMask;}
   let elapsed=0,shaderElapsed=0,ending=false;
   const trailConfig=new Map<string,Json>();for(const e of definition.emitters){const t=object(e.particle.TrailModule);if(t.enabled)trailConfig.set(e.path,t);}
   const trailHistory=new Map<string,{x:number;y:number;width:number;color:number;alpha:number;time:number}[]>(),trails=new Map<string,SimpleMesh>();
@@ -360,7 +358,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
         sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;
       }
       sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);
-      if(focus){const thickness=.12+(i%4)*.04;sprite.width=Math.max(1,p.width*thickness);sprite.height=p.height*2.5;sprite.alpha=p.alpha*.85;}
+      if(focus){const thickness=.18+(i%4)*.05;sprite.width=Math.max(1,p.width*thickness);sprite.height=p.height*2.5;sprite.alpha=p.alpha*.85;}
       else{sprite.width=p.width;sprite.height=p.height;sprite.alpha=p.alpha;}
       sprite.rotation=p.rotation;sprite.tint=p.color;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
@@ -433,6 +431,7 @@ export class FilterLayer extends Container {
   getDiagnostics():readonly FilterDiagnostic[]{return this.diagnostics.map(d=>({...d}));}
   override destroy(options?:boolean|IDestroyOptions){if(this.dead)return;this.dead=true;this.clear();super.destroy(options);}
 }
+
 
 
 
