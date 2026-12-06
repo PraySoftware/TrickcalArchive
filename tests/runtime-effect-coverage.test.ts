@@ -106,6 +106,19 @@ test('source RotationBySpeedModule integrates the authored speed range',()=>{
   assert.equal(sampleFilterParticles(d,.25)[0].rotation,-.5);
 });
 
+test('source ClampVelocityModule caps the integrated speed before projection',()=>{
+  const d=fixture(),e=d.emitters[0];
+  (e.particle.InitialModule as Record<string,unknown>).startSpeed=constant(10);
+  e.particle.ClampVelocityModule={enabled:true,magnitude:constant(2),dampen:0,separateAxes:false};
+  const p=sampleFilterParticles(d,.25)[0];
+  assert.ok(Math.abs(p.x)<=.5+1e-9);
+});
+
+test('FX_TEX_Tint is accepted as the original plain tint shader',()=>{
+  const d=fixture();d.emitters[0].material.shaderName='Shader Graphs/FX_TEX_Tint';
+  assert.doesNotThrow(()=>sampleFilterParticles(d,.25));
+});
+
 test('unsupported source modules fail closed before returning an incomplete picture',()=>{
   const d=fixture();d.emitters[0].particle.TrailModule={enabled:true};
   assert.throws(()=>sampleFilterParticles(d,.25),/TrailModule/);

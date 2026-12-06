@@ -36,4 +36,4 @@ Cancellation and history must not retain a prior event's audio/effects. Large ti
 
 ## Result
 
-2026-12-06: 2,656 candidates → 634 prepared → **631 admitted** / 40 rejected. Remaining rejects and unproven contracts are recorded in [RUNTIME_COVERAGE.md](../../RUNTIME_COVERAGE.md).
+2026-12-06: 2,656 candidates → 644 prepared → **641 admitted** / 30 rejected. Remaining rejects and unproven contracts are recorded in [RUNTIME_COVERAGE.md](../../RUNTIME_COVERAGE.md).

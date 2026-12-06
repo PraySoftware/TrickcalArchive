@@ -17,18 +17,18 @@
 
 - 研究输入：`TrickcalRevive`（1.7.0 剧情表、资源 SQLite、Spine manifest、`main_story_recovery/s1`）。
 - 私有资源包：`TrickcalStoryteller-runtime-resources`。
-- 本轮准备：2,656 候选 → **634 已准备** / 37 准备拒绝 / 1,985 排除（非剧情目录）。
-- 浏览器全量准入：219 个唯一 Spine 资产解码，**631 通过** / 40 拒绝（37 准备拒绝 + 3 真实解码/能力检查）。
-- 目录：631 段、12 个分类；`excludedFromStoryDirectory=0`。
+- 本轮准备：2,656 候选 → **644 已准备** / 27 准备拒绝 / 1,985 排除（非剧情目录）。
+- 浏览器全量准入：219 个唯一 Spine 资产解码，**641 通过** / 30 拒绝（27 准备拒绝 + 3 真实解码/能力检查）。
+- 目录：641 段、12 个分类；`excludedFromStoryDirectory=0`。
 - 报告文件：`audit/verification.json`、`audit/files-sha256.json`、`audit/admitted-replays.json`、`data/test-catalog.json`。
 
-## 剩余拒绝（40）
+## 剩余拒绝（30）
 
 | 原因 | 数量 | 处理 |
 |---|---|---|
-| 特效无转换 runtime | 20 | 战斗 UIParticle 投影尚未建立（`FX_Rude_Skill_1_Roar` 等），保持拒绝 |
+| 特效无转换 runtime | 7 | `FX_RimChaos`/`FX_Lion` 的 Smoothstep 溶解、`FX_Alice`/`FX_KommySwim`/`FX_Naia`/`1st` 的 Mesh、`FX_Augment_MayoCool` 的 Scene gravity |
 | 源音频缺失 | 15 | Ner/Velvet/Butter/Ed/Renewa 等源文件不存在，保持拒绝 |
-| 滤镜无转换 runtime | 2 | `Confetti_1` / `1st_Aniversary` 使用 Mesh render mode 4 或 TrailModule |
+| 滤镜无转换 runtime | 5 | `Confetti_1` 使用 Mesh render mode 4 / TrailModule |
 | 缺移动动画 | 1 | `Serious_4` 不在对应骨骼 |
 | 未知移动键 | 1 | `OutSideLeft` 原生函数 0x799e98c 仅导出到 opaque helper，未恢复可执行合同 |
 | Spine 解码 | 1 | `BOdy` 区域在 atlas 中缺失（源资产内部不一致） |
@@ -38,16 +38,18 @@
 - 音频：把事件解析出的 source roots 传入 `native_audio`，同一 SFX 名不再从无关 bundle 中选；根据实际 bundle 选择 `Audio/SFX/Scenario` / `Audio/SFX` / `Audio/BGM` 前缀，修复了 73 条歧义与“SFX 引用 BGM”的情况。
 - 空白 `Voice` / `Reaction`：按无语音处理，不再生成带尾随空格的路径。
 - 历史头像：无图标的 NPC 不再强制导出空头像。
-- 粒子：实现 `NoiseModule` 与 `RotationBySpeedModule`；OldTV 原始 GLSL 已可准入；`Fire_1` 因此通过。Noise 使用确定性平滑晶格，不宣称与 Unity 内核逐位一致。
+- 粒子：实现 `NoiseModule`、`RotationBySpeedModule`、`ClampVelocityModule`；OldTV 原始 GLSL、`FX_TEX_Tint` 已可准入；`Fire_1` 和 `FX_Rude_Skill_1_Roar` 因此通过。Noise 使用确定性平滑晶格，不宣称与 Unity 内核逐位一致。
+- 战斗投影：`DialogueEffectBase.SetData` RVA0x79a2d48 对 `EffectResourceType=2` 应用 `EffectScale*100`，`effects.ts` 已有该乘数；导出器现在把 prefab 祖先 scale/position 写入 runtime definition，并标记 `nativeProjection.verified`，恢复 10 段 `FX_Rude` 剧情。3D 倾斜和全局 canvas scale 仍按限制记录。
+- 效果加载：`EffectLayer` 现在优先使用 entry manifest 的 `effectResources` URL，不再把所有非内置 effect 误报为“无 runtime definition”。
 - 怪物皮肤：类型 4/5 属于 `IsBattleStanding`，没有 `AllSkinInfo` 默认行时使用骨骼自带的 `Skin_None`，恢复 101003002/003/005 三段。
 - 准入快照：`admitted-replays.json` 只在新一轮准备时刷新，分类脚本不会覆盖它。
 
 ## 验证
 
-- `npm test`：353 通过。
+- `npm test`：355 通过。
 - `python -B -m unittest discover -s tests -p "test_*.py"`：50 通过（1 skip）。
 - `npm run build`：通过。
-- `npm run verify:site -- --pack … --url http://127.0.0.1:5194/trickcal/`：`ADMITTED {"candidates":2656,"accepted":631,"rejected":40,"resourceAccepted":631,"excludedFromStoryDirectory":0}`。
+- `npm run verify:site -- --pack … --url http://127.0.0.1:5194/trickcal/`：`ADMITTED {"candidates":2656,"accepted":641,"rejected":30,"resourceAccepted":641,"excludedFromStoryDirectory":0}`。
 - 独立浏览器抽查：10 段（101/104/107/114/116 各首尾），0 pageerror、0 HTTP ≥400、0 not-ready；截图在 `TrickcalArchive-release-tools/output/runtime-browser-recheck/`。
 
 ## 仍未证明

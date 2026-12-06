@@ -99,8 +99,8 @@ function maximumCurve(value:unknown){
   });};
   return Math.max(0,...bounds(c.maxCurve),...(mode===2?bounds(c.minCurve):[]))*number(c.scalar,1);
 }
-const supportedModules=new Set(['InitialModule','EmissionModule','ShapeModule','SizeModule','ColorModule','UVModule','VelocityModule','RotationModule','RotationBySpeedModule','ForceModule','NoiseModule','CustomDataModule']);
-const supportedShaders=new Set(['Mobile/Particles/Alpha Blended','Mobile/Particles/Additive','Epidgames/Mobile/Particles/Alpha Blended','Epidgames/Mobile/Particles/Additive']);
+const supportedModules=new Set(['InitialModule','EmissionModule','ShapeModule','SizeModule','ColorModule','UVModule','VelocityModule','RotationModule','RotationBySpeedModule','ForceModule','NoiseModule','ClampVelocityModule','CustomDataModule']);
+const supportedShaders=new Set(['Mobile/Particles/Alpha Blended','Mobile/Particles/Additive','Epidgames/Mobile/Particles/Alpha Blended','Epidgames/Mobile/Particles/Additive','Shader Graphs/FX_TEX_Tint']);
 /** Reject the whole prefab rather than silently dropping an authored module. */
 export function validateParticleDefinition(definition:FilterDefinition):void {
   if(definition.nativeProjection&&!definition.nativeProjection.verified)throw new Error(definition.id+': '+definition.nativeProjection.reason);
@@ -202,6 +202,23 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
     if(force.enabled)for(const axis of ['x','y','z'] as const){
       displacement[axis]+=Number.isFinite(life)?accelerationIntegral(force[axis],progress,mix)*life*life:.5*curve(force[axis],0,mix)*age*age;
       movement[axis]+=Number.isFinite(life)?integral(force[axis],progress,mix)*life:curve(force[axis],0,mix)*age;
+    }
+    const clampVelocity=object(p.ClampVelocityModule);
+    if(clampVelocity.enabled){
+      const before={...movement},speed=Math.hypot(movement.x,movement.y,movement.z),damp=Math.max(0,Math.min(1,number(clampVelocity.dampen))),
+        separate=Boolean(clampVelocity.separateAxes??clampVelocity.separateAxis);
+      if(separate)for(const axis of ['x','y','z'] as const){
+        const cap=Math.max(0,curve(clampVelocity[axis],progress,mix));
+        if(Math.abs(movement[axis])>cap)movement[axis]*=(1-damp)+damp*cap/Math.abs(movement[axis]);
+      }else{
+        const cap=Math.max(0,curve(clampVelocity.magnitude,progress,mix));
+        if(speed>cap&&speed)movement.x*=1-damp+damp*cap/speed,movement.y*=1-damp+damp*cap/speed,movement.z*=1-damp+damp*cap/speed;
+      }
+      let drag=clampVelocity.drag===undefined?0:curve(clampVelocity.drag,progress,mix);
+      if(clampVelocity.multiplyDragByParticleSize)drag*=curve(initial.startSize,birthProgress,mix);
+      if(clampVelocity.multiplyDragByParticleVelocity)drag*=Math.hypot(movement.x,movement.y,movement.z);
+      if(drag)movement.x*=Math.max(0,1-drag*age),movement.y*=Math.max(0,1-drag*age),movement.z*=Math.max(0,1-drag*age);
+      for(const axis of ['x','y','z'] as const)displacement[axis]+=(movement[axis]-before[axis])*age;
     }
     const basePosition:Vec={x:shaped.position.x+displacement.x,y:shaped.position.y+displacement.y,z:shaped.position.z+displacement.z};
     const noise=object(p.NoiseModule),noiseVector=noise.enabled?noiseOffset(basePosition,noise,age,life,mix,birthSeed):{x:0,y:0,z:0};

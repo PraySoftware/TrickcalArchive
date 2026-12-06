@@ -12,7 +12,7 @@ export interface EffectDiagnostic {code:string;message:string;slot?:number;uid?:
 export interface EmoticonCue {slot:number;uid:number;animation:string;x:number;y:number;scaleX:number;scaleY:number;rotation:number;delay:number;duration?:number;hideAfter?:number;loop?:boolean}
 export interface EmoticonPlayback {view:Container;duration:number;update:(seconds:number)=>void;dispose:()=>void}
 export interface EffectLayerOptions {
-  manifest:{actors:Record<string,ActorAsset>};emoticonTable:Record<string,EmoticonRow>;effectTable?:Record<string,EffectRow>;
+  manifest:{actors:Record<string,ActorAsset>;effectResources?:Record<string,string>};emoticonTable:Record<string,EmoticonRow>;effectTable?:Record<string,EffectRow>;
   /** Optional deterministic loader seam. The default loads the exact manifest Spine asset. */
   createEmoticon?:(asset:ActorAsset,cue:EmoticonCue)=>Promise<EmoticonPlayback>;
   createParticle?:(resource:string,cue:EmoticonCue)=>Promise<EmoticonPlayback>;
@@ -188,7 +188,9 @@ export class EffectLayer extends Container {
     const particleCues:EmoticonCue[]=[];
     for(const [slot,value] of array(event.EffectUid).slice(0,3).entries()){
       const uid=finite(value);if(!uid)continue;const row=this.options.effectTable?.[String(uid)];
-      if(!row?.EffectType||(!originalUiEffects.has(row.EffectType)&&!this.options.particleDefinitions?.[row.EffectType]&&!this.options.createParticle)){
+      const definitionUrl=row?.EffectType?this.options.manifest.effectResources?.[row.EffectType]:undefined,
+        inlineDefinition=row?.EffectType?this.options.particleDefinitions?.[row.EffectType]:undefined;
+      if(!row?.EffectType||(!originalUiEffects.has(row.EffectType)&&!definitionUrl&&!inlineDefinition&&!this.options.createParticle)){
         this.report({code:'unsupported-effect',uid,slot,resource:row?.EffectType,message:'Effect resource has no verified runtime definition.'});continue;
       }
       if(row.EffectBone){this.report({code:'unsupported-effect-bone',uid,slot,resource:row.EffectType,bone:row.EffectBone,message:'Source effect requires Highlight CG bone attachment.'});continue;}
@@ -211,7 +213,7 @@ export class EffectLayer extends Container {
           if(this.options.createParticle)playback=await this.options.createParticle(scheduled.cue.animation,scheduled.cue);
           else{
             const name=scheduled.cue.animation;if(!/^[A-Za-z0-9_-]+$/.test(name))throw new Error('Invalid original effect resource key '+name);
-            const definition=this.options.particleDefinitions?.[name]??rebaseAssetData(await Assets.load<CartoonBoomDefinition|import('./filters.ts').FilterDefinition>(assetURL('/data/effects/'+name+'.runtime.json')));
+            const definition=this.options.particleDefinitions?.[name]??rebaseAssetData(await Assets.load<CartoonBoomDefinition|import('./filters.ts').FilterDefinition>(assetURL(this.options.manifest.effectResources?.[name]??'/data/effects/'+name+'.runtime.json')));
             if('emitters' in definition){
               const {createFilterParticlePlayback,particleDefinitionDuration}=await import('./filters.ts');
               const resource=await createFilterParticlePlayback(definition);playback={...resource,duration:particleDefinitionDuration(definition)};

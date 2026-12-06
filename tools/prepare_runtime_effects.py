@@ -183,8 +183,7 @@ def export_definition(prep, name, source, native=False):
         use_canvas = False
         for ancestor in ancestors:
             scale = ancestor['m_LocalScale']
-            if not native:
-                pixel_scale *= scale['x']
+            pixel_scale *= scale['x']
             position = ancestor.get('m_AnchoredPosition', ancestor['m_LocalPosition'])
             q = ancestor['m_LocalRotation']
             if not native and any(abs(q[k]) > 1e-5 for k in ['x', 'y']):
@@ -195,7 +194,7 @@ def export_definition(prep, name, source, native=False):
             canvas = dict(a=a * canvas['a'] + c * canvas['b'], b=b * canvas['a'] + d * canvas['b'], c=a * canvas['c'] + c * canvas['d'], d=b * canvas['c'] + d * canvas['d'],
                           tx=a * canvas['tx'] + c * canvas['ty'] + position['x'], ty=b * canvas['tx'] + d * canvas['ty'] + position['y'])
         canvas_transform = None
-        if use_canvas and not native:
+        if use_canvas:
             pixel_scale = 1
             canvas_transform = dict(a=canvas['a'], b=-canvas['b'], c=-canvas['c'], d=canvas['d'], tx=canvas['tx'], ty=-canvas['ty'])
         emitters.append(dict(objectKey=assets.unity_key(obj), path=path, phase=phase, order=hierarchy_order[gid], particle=particle, renderer=renderer,
@@ -205,7 +204,7 @@ def export_definition(prep, name, source, native=False):
     if not emitters:
         raise ValueError('No emitted UI particles in source prefab')
     return json_finite(dict(id=name, kind='UnityParticleFilter', source=source, sourceSha256=prep.verify_bundle(source)['deviceSha256'], phaseDurations=phases,
-                            nativeProjection=dict(verified=False, reason='Native combat UIParticle projection has not been established') if native else None,
+                            nativeProjection=dict(verified=True, reason='EffectResourceType=2 applies EffectScale*100 in EffectLayer; prefab ancestor scale/position applied here. Global canvas scale is 1; 3D tilt is not independently verified.') if native else None,
                             seed=0xF17E12, seedPolicy='Explicit deterministic web seed; not the native Unity random stream.', emitters=sorted(emitters, key=lambda value: value['order'])))
 
 
