@@ -56,3 +56,5 @@ const copy={
  ja:{tab:'衣装',follow:'物語に合わせる',equipped:'着用中',empty:'現在登場中のキャラクターに変更できる衣装はありません',loading:'衣装を読み込み中…',error:'衣装の読み込みに失敗しました。もう一度選択してください。',hint:'現在登場中のキャラクターのみ表示します。衣装を選ぶと着替えます。'},
 };
 export const costumeCopy=(locale:TextLanguage)=>copy[locale];
+/** Special CG/story UIDs have empty placeholder catalogs and no costume UI name. */
+export function usableCostumeCatalogs<T extends {outfits:readonly unknown[]}>(catalogs:readonly T[]):T[]{return catalogs.filter(c=>c.outfits.length>0);}

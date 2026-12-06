@@ -8,7 +8,7 @@
 - 目录构成：367 段 `standard-story`、282 段 `affinity-story`，覆盖 12 个分类。
 - 全量检查：文件依赖与 SHA-256、完整文字/语音组合、219 个唯一 Spine 资产真实解码、图集/图片、皮肤/动作、情绪图标、移动、特效/滤镜和原生音频身份。
 - 正式构建浏览器抽查：10 段（分类首尾），0 pageerror、0 HTTP 错误、0 not-ready；覆盖 101/104/107/114/116。
-- 359 项 TypeScript 单元测试、50 项 Python 测试（1 skip）及生产构建通过。
+- 360 项 TypeScript 单元测试、50 项 Python 测试（1 skip）及生产构建通过。
 - 剩余 22 条拒绝的逐项原因和未恢复合同见 [RUNTIME_COVERAGE.md](RUNTIME_COVERAGE.md)。
 
 这是一份自动兼容性检查和抽查记录，不是全部片段逐帧对照原机的认证。远端地址尚未部署验收。私有完整报告保存在资源包 `audit/` 中，不随源码发布。交接入口：[OPERATIONS.md](../deploy/OPERATIONS.md)。

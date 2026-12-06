@@ -525,6 +525,11 @@ class Builder:
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(src, dst)
                         if src.suffix == '.json': queue.extend(urls(read(src)))
+                        elif src.suffix == '.atlas':
+                            for line in src.read_text('utf-8-sig').splitlines():
+                                page = line.strip()
+                                if page and ':' not in page:
+                                    queue.append(str(Path(url).parent / page).replace('\\', '/'))
                     continue
             # A minimal empty catalog prevents lazy settings from issuing a spurious 404.
             write(target, {'unitUid': int(uid), 'names': {k: uid for k in self.locales}, 'outfits': [], 'ui': {}})

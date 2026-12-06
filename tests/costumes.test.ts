@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {CostumeSettings,sourceSpineSkin,type CostumeCatalog} from '../src/engine/costumes.ts';
+import {CostumeSettings,sourceSpineSkin,usableCostumeCatalogs,type CostumeCatalog} from '../src/engine/costumes.ts';
 
 const catalog=(unitUid:number)=>({unitUid,names:{'zh-CN':'人物'},ui:{},outfits:[{uid:unitUid*100+1,skinKey:'Normal',isDefault:true},{uid:unitUid*100+2,skinKey:'Skin1',isDefault:false}]} as CostumeCatalog);
+test('empty CG placeholders never become costume characters',()=>{
+ const usable=usableCostumeCatalogs([{outfits:[]},{outfits:[{uid:1}]}]);
+ assert.deepEqual(usable.map(c=>c.outfits.length),[1]);
+});
 test('costume settings loads only unique currently present characters and caches catalog promises',async()=>{
  const calls:number[]=[],s=new CostumeSettings(async id=>{calls.push(id);return catalog(id);});
  const current=await s.current([10006,0,10016,10006]);assert.deepEqual(current.map(x=>x.unitUid),[10006,10016]);

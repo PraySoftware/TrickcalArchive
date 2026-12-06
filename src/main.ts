@@ -8,7 +8,7 @@ import {nativeChannelGains} from './engine/audio-mix.ts';
 import {LanguageSettings,LANGUAGE_STORAGE_KEY,uiStrings,languageFontFallback,normalizeLocale,textLanguages,type TextLanguage,type VoiceLanguage} from './engine/languages.ts';
 import {BrowserResources} from './engine/browser-resources.ts';
 import {collectReplayResources,ResourcePreparation,resourceURLs} from './engine/resource-loading.ts';
-import {CostumeSettings,type CostumeCatalog,type Costume} from './engine/costumes.ts';
+import {CostumeSettings,usableCostumeCatalogs,type CostumeCatalog,type Costume} from './engine/costumes.ts';
 import {ActorLayer} from './actors/ActorLayer.ts';
 import {LoadingScreen,type LoadingScreenData} from './ui/loading-screen.ts';
 import {resolveHistoryRows} from './engine/history-portraits.ts';
@@ -148,7 +148,7 @@ async function loadCurrentCostumes(){
   const revision=++costumePanelRevision,epoch=player.snapshot().epoch;
   costumeCatalogs=[];updateCostumePanel('loading');
   try{
-    const catalogs=await costumes.current(scene.currentCast());
+    const catalogs=usableCostumeCatalogs(await costumes.current(scene.currentCast()));
     if(revision!==costumePanelRevision||epoch!==player.snapshot().epoch)return;
     await Promise.all(catalogs.flatMap(c=>Object.values(c.ui).map(s=>resources.load(s.url))));
     if(revision!==costumePanelRevision||epoch!==player.snapshot().epoch)return;

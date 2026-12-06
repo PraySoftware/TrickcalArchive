@@ -106,10 +106,11 @@ test('source RotationBySpeedModule integrates the authored speed range',()=>{
   assert.equal(sampleFilterParticles(d,.25)[0].rotation,-.5);
 });
 
-test('UI effect definitions use their authored 100x pixel scale with a 0.01 view scale',()=>{
-  assert.equal(effectCueScale(1,0,0),.01);
-  assert.equal(effectCueScale(0,2,0),.02);
-  assert.equal(effectCueScale(1,0,2),100);
+test('focus-line UI effects use 0.01 while the head-knock boom keeps its authored scale',()=>{
+  assert.equal(effectCueScale(1,0,0,'Cartoon_Focus_1'),.01);
+  assert.equal(effectCueScale(0,2,0,'Cartoon_Focus_2'),.02);
+  assert.equal(effectCueScale(1,0,0,'Cartoon_Boom_1'),1);
+  assert.equal(effectCueScale(1,0,2,'FX_Rude_Skill_1_Roar'),100);
 });
 
 test('source ClampVelocityModule caps the integrated speed before projection',()=>{

@@ -24,8 +24,9 @@ const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
 const finite=(value:unknown,fallback=0)=>{const number=Number(value);return Number.isFinite(number)?number:fallback;};
 const originalUiEffects=new Set(['Cartoon_Boom_1','Flash_1','Explosion_1','Cartoon_Focus_1','Cartoon_Focus_2','Cartoon_Focus_3','Fire_1','Macaron_1','1st_Aniversary','No_Pet_1']);
 
-export function effectCueScale(eventScale:number,tableScale:number,resourceType:number):number{
-  return (Math.abs(eventScale)<1.1210387714598537e-44?(tableScale>0?tableScale:1):eventScale)*(resourceType===2?100:0.01);
+export function effectCueScale(eventScale:number,tableScale:number,resourceType:number,effectName=''):number{
+  const uiScale=effectName.startsWith('Cartoon_Focus')?0.01:1;
+  return (Math.abs(eventScale)<1.1210387714598537e-44?(tableScale>0?tableScale:1):eventScale)*(resourceType===2?100:uiScale);
 }
 /** Native PlayCoroutine adds event offsets/delay to the table; only scale has a zero fallback. */
 export function resolveEmoticonCues(event:Event,table:Record<string,EmoticonRow>){
@@ -198,7 +199,7 @@ export class EffectLayer extends Container {
       }
       if(row.EffectBone){this.report({code:'unsupported-effect-bone',uid,slot,resource:row.EffectType,bone:row.EffectBone,message:'Source effect requires Highlight CG bone attachment.'});continue;}
       if(finite(row.EffectResourceType)===1){this.report({code:'unsupported-effect-resource-type',uid,slot,resource:row.EffectType,message:'Source effect is a UI animation prefab, not a particle resource.'});continue;}
-      const eventScale=finite(array(event.EffectScale)[slot]),tableScale=finite(row.EffectScale),scale=effectCueScale(eventScale,tableScale,finite(row.EffectResourceType));
+      const eventScale=finite(array(event.EffectScale)[slot]),tableScale=finite(row.EffectScale),scale=effectCueScale(eventScale,tableScale,finite(row.EffectResourceType),String(row.EffectType));
       particleCues.push({slot,uid,animation:row.EffectType,x:finite(array(event.EffectPosX)[slot])+finite(row.EffectX),y:-(finite(array(event.EffectPosY)[slot])+finite(row.EffectY)),
         scaleX:scale,scaleY:scale,rotation:-finite(row.EffectRotation)*Math.PI/180,delay:Math.max(0,finite(array(event.EffectDelay)[slot])+finite(row.EffectDelay)),duration:finite(row.EffectTime)>0?finite(row.EffectTime):undefined,
         loop:Boolean(row.EffectLoop||array(event.EffectLoop)[slot])});
