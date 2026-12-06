@@ -45,7 +45,6 @@ export interface SceneOptions {app:Application;manifest:GameManifest;layout:UILa
 export class StoryScene {
   readonly root=new Container();
   readonly world=new Container();
-  private readonly effectOverlay=new Container();
   readonly actors=new ActorLayer({onInteraction:event=>this.onInteraction(event),onEndRequest:event=>event.gesture==='tickle'&&(this.interactionAudio?.deferEnd(event.slot,event.apply)??false)});
   readonly audio:AudioDirector;
   readonly scriptReactions:ScriptReactionDirector;
@@ -129,7 +128,7 @@ export class StoryScene {
       return bone?{x:bone.worldX,y:bone.worldY}:undefined;
     }});
     this.interactionAudio=new InteractionAudio(options.interactionData,(key,channel)=>this.audio.playCue(key,channel),sound=>this.audio.stopCue(sound),{onEffect:event=>{this.interactions.push({...event,phase:'effect'});void this.interactionEffects.play({slot:event.slot,effectId:event.effectId,bone:'Character_Pat'});},onInterrupted:slot=>this.actors.cancelPendingEnd(slot)});
-    this.effects=new EffectLayer({manifest:options.manifest,emoticonTable:options.emoticonTable,effectTable:options.effectTable,onSound:key=>this.audio.playCue(key,'sfx'),screenOverlay:this.effectOverlay,width:this.width,height:this.height});
+    this.effects=new EffectLayer({manifest:options.manifest,emoticonTable:options.emoticonTable,effectTable:options.effectTable,onSound:key=>this.audio.playCue(key,'sfx')});
     this.filters=new FilterLayer({manifest:options.manifest,width:this.width,height:this.height});
     this.transitions=new TransitionLayer({data:options.transitionData,manifest:options.manifest,width:this.width,height:this.height});
     this.specialEvents=new SpecialEventDispatcher(options.specialEventPorts??{profile:{getName:()=>options.playerName,requestName:async()=>{throw Error('Name entry requires an embedding profile port');}}});
@@ -162,7 +161,7 @@ export class StoryScene {
     worldLayers.sort((a,b)=>sourceOrder.indexOf(a[0])-sourceOrder.indexOf(b[0]));
     this.world.addChild(...worldLayers.map(([,view])=>view),this.effects);
     // DialogueFilterLayer.IsControllableCamera is false in the native player.
-    this.root.addChild(this.world,this.filters,this.effectOverlay);
+    this.root.addChild(this.world,this.filters);
     options.app.stage.addChild(this.root);
     options.app.stage.eventMode='static';options.app.stage.hitArea=options.app.screen;
     options.app.stage.on('pointertap',this.advance);

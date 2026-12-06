@@ -293,8 +293,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
   validateParticleDefinition(definition);
   const urls=[...new Set(definition.emitters.flatMap(e=>[...e.sprites.map(s=>s.url),...(e.material.textureUrl?[e.material.textureUrl]:[])]))],textures=new Map<string,Texture>(),frames=new Map<string,Texture>();
   await Promise.all(urls.map(async url=>textures.set(url,await Assets.load<Texture>(url))));
-  const view=new Container();view.eventMode='none';const sprites:(Sprite|NativeParticleMesh|SimpleMesh)[]=[];
-  let elapsed=0,shaderElapsed=0,ending=false;
+  const view=new Container();view.eventMode='none';const sprites:(Sprite|NativeParticleMesh|SimpleMesh)[]=[];let elapsed=0,shaderElapsed=0,ending=false;
   const trailConfig=new Map<string,Json>();for(const e of definition.emitters){const t=object(e.particle.TrailModule);if(t.enabled)trailConfig.set(e.path,t);}
   const trailHistory=new Map<string,{x:number;y:number;width:number;color:number;alpha:number;time:number}[]>(),trails=new Map<string,SimpleMesh>();
   const TRAIL_POINTS=12,trailUV=new Float32Array(TRAIL_POINTS*2*2),trailIndices=new Uint16Array((TRAIL_POINTS-1)*6);
@@ -320,14 +319,8 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
     const particles=sampleFilterParticles(definition,elapsed,ending?'End':undefined,shaderElapsed);
     if(elapsed<lastElapsed){trailHistory.clear();for(const mesh of trails.values())mesh.visible=false;}lastElapsed=elapsed;
     const alive=new Set<string>();
-    let focusCount=0;
     for(let i=0;i<Math.max(particles.length,sprites.length);i++){
       const p=particles[i];let sprite:Sprite|NativeParticleMesh|SimpleMesh|undefined=sprites[i];if(!p){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
-      // The source Focus prefab emits many stretched billboards; native UI shows
-      // only a few thin rays. Keep a bounded, thin visual projection.
-      const focus=p.emitterPath.includes('Cartoon_Focus');
-      if(focus&&focusCount>=7){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
-      if(focus)focusCount++;
       let texture=textures.get(p.textureUrl);if(!texture)throw new Error('Original filter texture unavailable: '+p.textureUrl);
       if(p.textureFrame){const f=p.textureFrame,key=p.textureUrl+':'+[f.x,f.y,f.width,f.height].join(',');let cropped=frames.get(key);if(!cropped){cropped=new Texture(texture.baseTexture,new Rectangle(f.x*texture.width,f.y*texture.height,f.width*texture.width,f.height*texture.height));frames.set(key,cropped);}texture=cropped;}
       const trail=trailConfig.get(p.emitterPath);
@@ -342,7 +335,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
       }else if(trails.has(p.id)){
         trails.get(p.id)!.destroy({texture:false,baseTexture:false});trails.delete(p.id);trailHistory.delete(p.id);
       }
-      if(p.mesh&&!focus){
+      if(p.mesh){
         if(sprite&&!(sprite instanceof SimpleMesh)){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});sprite=undefined;}
         if(!sprite){sprite=new SimpleMesh(texture,new Float32Array(p.mesh.positions),new Float32Array(p.mesh.uvs),new Uint16Array(p.mesh.indices),DRAW_MODES.TRIANGLES);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;}
         else{sprite.vertices=new Float32Array(p.mesh.positions);sprite.texture=texture;}
@@ -357,10 +350,8 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
         if(sprite){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}
         sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;
       }
-      sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);
-      if(focus){const thickness=.30+(i%4)*.06,W=window.innerWidth||1440,H=window.innerHeight||810,cx=W*.5,cy=H*.5,angle=p.rotation,dx=Math.cos(angle),dy=Math.sin(angle),rx=W*.36,ry=H*.40,inner=1/Math.sqrt((dx/rx)**2+(dy/ry)**2),border=Math.min(Math.abs(dx)<1e-6?Infinity:Math.abs(cx/dx),Math.abs(dy)<1e-6?Infinity:Math.abs(cy/dy)),a=view.toLocal({x:cx+dx*border,y:cy+dy*border}),b=view.toLocal({x:cx+dx*inner,y:cy+dy*inner}),lx=b.x-a.x,ly=b.y-a.y;if(border<=inner){sprite.visible=false;continue;}sprite.width=Math.max(1,p.width*thickness);sprite.height=Math.hypot(lx,ly);sprite.alpha=p.alpha*.85;sprite.anchor.set(.5,.5);sprite.position.set((a.x+b.x)*.5,(a.y+b.y)*.5);sprite.rotation=Math.atan2(ly,lx)-Math.PI/2;}
-      else{sprite.width=p.width;sprite.height=p.height;sprite.alpha=p.alpha;}
-      sprite.rotation=p.rotation;sprite.tint=p.color;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
+      sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);sprite.width=p.width;sprite.height=p.height;
+      sprite.rotation=p.rotation;sprite.tint=p.color;sprite.alpha=p.alpha;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
     }
     for(const [id,mesh] of trails)if(!alive.has(id)){mesh.destroy({texture:false,baseTexture:false});trails.delete(id);trailHistory.delete(id);}
@@ -431,17 +422,3 @@ export class FilterLayer extends Container {
   getDiagnostics():readonly FilterDiagnostic[]{return this.diagnostics.map(d=>({...d}));}
   override destroy(options?:boolean|IDestroyOptions){if(this.dead)return;this.dead=true;this.clear();super.destroy(options);}
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
