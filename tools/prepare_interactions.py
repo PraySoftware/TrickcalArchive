@@ -10,6 +10,7 @@ import subprocess
 import wave
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from prepare_assets import Preparer, ROOT, SOURCE, CURRENT, ADB, SERIAL, DEVICE, read_json, write_json, digest
+from prepare_runtime_effects import RecoveredPreparer
 
 FIELDS=['Uid','SkinUid','HeroUid','ReactionLv','Reaction','AffinityLv','Voice','StateType','VoiceUid','HeroSwapSlotOrder']
 REACTIONS={'pinch':0,'pat':1,'tickle':2,'smash':3}
@@ -38,14 +39,14 @@ def select_audio(rows,path):
 
 
 def main():
-    preparer=Preparer(incremental=True)
+    preparer=RecoveredPreparer(ROOT,SOURCE,SOURCE/'reports/main_story_recovery/s1/recovery.json')
     paths={name:CURRENT/'decoded/tables'/f'{name}.json.gz' for name in ['HeroAffinityReaction','AllSkinInfo','SkinInfo','HeroInfo','NPCInfo']}
     reactions=read_json(paths['HeroAffinityReaction']);all_skins=read_json(CURRENT/'decoded/normalized/AllSkinInfo.json.gz');skin_rows=read_json(paths['SkinInfo'])
     units={'HeroInfo':read_json(paths['HeroInfo']),'NPCInfo':read_json(paths['NPCInfo'])}
     schema=read_json(CURRENT/'messagepack_schema.json')['SkinInfoData']
     fieldnames=[x['name'] for x in schema]
     skins={key:dict(zip(fieldnames,row)) for key,row in skin_rows.items()}
-    group_keys={key for key,skin in all_skins.items() if skin['SpineStanding'] in STANDINGS.values()}
+    group_keys={key for key in reactions if key in all_skins or key in skins}
     # Explicit known fake-unit groups are retained for exact SkinUid selection only.
     group_keys.update(key for key in ['210021','210041','210051'] if key in reactions)
     data=dict(schemaVersion=1,language='kor',reactionTypes=REACTIONS,stateTypes=STATES,sfx=SFX,groups={},characters={},assets={},diagnostics=[],sourceTables={k:dict(path=str(v),sha256=digest(v)) for k,v in paths.items()},
@@ -67,32 +68,47 @@ def main():
             voicePath=voice_path,voicePathSource=dict(nativeConfirmed=True,interface='IStandingUnitInfoData.get_ResourceName',interfaceMethodSlot=4,evidencePath=str(SOURCE/'reports/storyteller_reference/camera_analysis/audio_resource_interfaces.json'),table=unit_table,unitUid=skin['UnitUid'],serializedIndex=resource_index,field='ResourceName',value=resource_name,
                 getter='0xe7fd67c' if unit_table=='HeroInfo' else '0xe871db8',formatter='0xdfeb170' if unit_table=='HeroInfo' else '0xe0b5230',
                 fallbackUsed=not bool(resource_name),fallbackAssetName=skin['SpineStanding'] if not resource_name else None))
-    for character_id,character in preparer.manifest['characters'].items():
-        if character['assetId'] not in STANDINGS:continue
-        matching=[(key,skin) for key,skin in all_skins.items() if skin['UnitUid']==int(character_id) and skin['SpineStanding']==STANDINGS[character['assetId']]]
+    by_unit={}
+    for key,skin in all_skins.items():
+        by_unit.setdefault(skin['UnitUid'],[]).append((key,skin))
+    for unit_uid,matching in sorted(by_unit.items()):
         defaults=[key for key,skin in matching if skin['IsDefault']]
-        data['characters'][character_id]=dict(assetId=character['assetId'],defaultSkinUid=int(defaults[0]) if len(defaults)==1 else None,skinUids=[int(key) for key,skin in matching])
+        if len(defaults)!=1:
+            data['diagnostics'].append(dict(code='interaction-default-skin-ambiguous',unitUid=unit_uid,defaults=defaults));continue
+        data['characters'][str(unit_uid)]=dict(defaultSkinUid=int(defaults[0]),skinUids=[int(key) for key,_ in matching])
     names={r['Voice'] for group in data['groups'].values() for r in group['rows'] if r['Voice']}
     names.update(name for states in SFX.values() for name in states.values())
+    logical_by_name={}
+    for group in data['groups'].values():
+        for row in group['rows']:
+            if row['Voice']:logical_by_name.setdefault(row['Voice'],set()).add(row['logicalVoicePath'])
     for index,name in enumerate(sorted(names)):
         try:
             rows=preparer.rows("select * from resources where type='AudioClip' and name=?",(name,))
-            prefix='assets/02.resources/addressableresources/audio/'+('kor/voice/hero/' if name.startswith('Voice_') else 'sfx/')
-            matches=[]
-            for row in rows:
-                containers=json.loads(row['containers'])
-                for container in containers:
-                    if container.startswith(prefix):matches.append((row,container))
-            identities={(row['object_key'],container) for row,container in matches}
-            if len(identities)!=1:raise ValueError('missing/ambiguous exact default-language AudioClip container: '+name)
-            row,container=matches[0];logical=container.removeprefix('assets/02.resources/addressableresources/');row=select_audio(rows,str(Path(logical).with_suffix('')).replace('\\','/'))
+            candidates=[]
+            if name.startswith('SFX_'):
+                prefix='assets/02.resources/addressableresources/audio/sfx/'
+                matches=[(row,container) for row in rows for container in json.loads(row['containers']) if container.startswith(prefix)]
+                if len({(row['object_key'],container) for row,container in matches})!=1:raise ValueError('missing/ambiguous exact default-language AudioClip container: '+name)
+                row,container=matches[0];logical=container.removeprefix('assets/02.resources/addressableresources/').rsplit('.',1)[0]
+                candidates=[(row,logical)]
+            else:
+                for logical in sorted(logical_by_name.get(name,set())):
+                    if not logical:continue
+                    localized='Audio/KOR/'+logical.removeprefix('Audio/')
+                    try:candidates.append((select_audio(rows,localized),logical))
+                    except ValueError:pass
+            if len(candidates)!=1:raise ValueError('missing/ambiguous logical voice path: '+name)
+            row,logical=candidates[0];container='assets/02.resources/addressableresources/'+logical
             url=preparer.export(row,'audio/interactions/kor',filename=name+'.wav',suffix='.wav')
             exported=preparer.evidence['assets'][-1]
-            data['assets'][name]=dict(url=url,logicalPath=logical,container=container,bundle=row['source'],objectKey=exported['objectKey'],sha256=exported['sha256'],bytes=exported['bytes'],bundleSha256=preparer.bundles[row['source']]['deviceSha256'])
+            bundle=preparer.verify_bundle(row['source'])
+            data['assets'][name]=dict(url=url,logicalPath=logical,container=container,bundle=row['source'],objectKey=exported['objectKey'],sha256=exported['sha256'],bytes=exported['bytes'],bundleSha256=bundle['deviceSha256'])
             with wave.open(str(ROOT/'public'/url.lstrip('/')),'rb') as audio:
                 data['assets'][name]['wave']=dict(channels=audio.getnchannels(),sampleRate=audio.getframerate(),sampleWidth=audio.getsampwidth(),frames=audio.getnframes(),duration=audio.getnframes()/audio.getframerate())
             print('AUDIO',index+1,len(names),name,flush=True)
-        except Exception as error:data['diagnostics'].append(dict(code='interaction-audio-unresolved',name=name,message=str(error)));print('UNRESOLVED',name,str(error),flush=True)
+        except Exception as error:
+            data['diagnostics'].append(dict(code='interaction-audio-unresolved',name=name,message=str(error)));print('UNRESOLVED',name,str(error),flush=True)
     for group in data['groups'].values():
         for row in group['rows']:row['audioKey']=row['Voice'] if row['Voice'] in data['assets'] else None
     # Missing rows are checked against sibling directories resolved from actual clips
@@ -104,10 +120,13 @@ def main():
     data['missingAudioDirectoryEvidence']={}
     for source in sorted(directories):
         device_path=DEVICE+source.removeprefix('source/device/AssetBundles/Android/')
-        result=subprocess.run([str(ADB),'-s',SERIAL,'shell','ls','-1',device_path],capture_output=True,text=True,timeout=30)
-        data['missingAudioDirectoryEvidence'][source]=dict(devicePath=device_path,exitCode=result.returncode,files=result.stdout.splitlines(),stderr=result.stderr.strip())
+        try:
+            result=subprocess.run([str(ADB),'-s',SERIAL,'shell','ls','-1',device_path],capture_output=True,text=True,timeout=30)
+            data['missingAudioDirectoryEvidence'][source]=dict(devicePath=device_path,exitCode=result.returncode,files=result.stdout.splitlines(),stderr=result.stderr.strip())
+        except FileNotFoundError:
+            data['missingAudioDirectoryEvidence'][source]=dict(devicePath=device_path,exitCode=None,files=[],stderr='adb unavailable')
     used={asset['bundle'] for asset in data['assets'].values()}
-    data['bundles']={source:preparer.bundles[source] for source in sorted(used)}
+    data['bundles']={source:preparer.verify_bundle(source) for source in sorted(used)}
     previous_path=ROOT/'public/data/interactions.json'
     if previous_path.exists():
         previous=read_json(previous_path)

@@ -8,7 +8,7 @@
 |---|---|---|
 | 脚本 Reaction / 对白语音 | `src/engine/script-reactions.ts`、`src/engine/dialogue-voice.ts` | `PlayDialogueReActionSound` 的 Sender 路径、固定语音源和时长等待；空白 Reaction 不再创建路径 |
 | 原生移动 | `src/render/moves.ts`、`src/actors/native-animation.ts`、`src/actors/native-blending.ts`、`src/render/native-shake.ts` | 缺失的 builtin 指令、DOTween Shake/循环、原生动作默认与混合表 |
-| 特效 / 滤镜 / 粒子 | `src/render/filters.ts`、`src/render/native-particle-material.ts`、`tools/prepare_runtime_effects.py` | NoiseModule、RotationBySpeedModule、OldTV / Simple_Dissolve 原始 GLSL；Mesh/Trail 仍显式拒绝 |
+| 特效 / 滤镜 / 粒子 | `src/render/filters.ts`、`src/render/native-particle-material.ts`、`tools/prepare_runtime_effects.py` | NoiseModule、RotationBySpeedModule、OldTV / Simple_Dissolve 原始 GLSL；Mesh/Trail 已按源模块实现 |
 | 人物变体 / 共享 CG | `src/engine/actor-variants.ts`、`src/render/shared-cg.ts` | 逐帧 CharacterType/uid/SkinKey 路由、Sender 共享 CG 动画 |
 | Movie CG / 特殊事件 | `src/render/movie.ts`、`src/engine/special-events.ts` | `CGType` 视频通道、BGMSelect、教程名、周年脚本、数值脚本 |
 | 集成 / 准入 | `tools/prepare-test-site.py`、`tools/verify-test-site.mjs` | 解析出的音频根、原生皮肤/动作/特效能力检查、真实 Spine 解码 |
@@ -21,6 +21,13 @@
 - 浏览器全量准入：219 个唯一 Spine 资产解码，**649 通过** / 22 拒绝（20 准备拒绝 + 2 真实解码/能力检查）。
 - 目录：649 段、12 个分类；`excludedFromStoryDirectory=0`。
 - 报告文件：`audit/verification.json`、`audit/files-sha256.json`、`audit/admitted-replays.json`、`data/test-catalog.json`。
+
+## 互动语音覆盖
+
+- `HeroAffinityReaction` 的 262 个可解析皮肤组、2,659 行全部进入 `interactions.json`，覆盖 131 个 hero/NPC 单位。
+- 导出 1,665 条韩语互动音频；每行按 `logicalVoicePath` 的精确路径选择，不再用“第一个同名 AudioClip”兜底。
+- Kommy（10003）与 Butter（10029）的 10 条 pat/tickle/smash 语音均已有 `audioKey`。
+- 仍有 274 条显式 `interaction-audio-unresolved`，包括 Youngchun 的 `Voice_Youngchun_Touch1_1/_2`、`Touch2_1/_2` 等源缺项；没有用别名或基础语音替代。
 
 ## 剩余拒绝（22）
 
@@ -41,13 +48,15 @@
 - Mesh：导出 `ParticleSystemRenderer.m_Mesh` 的顶点/UV/三角形，支持 Unity 内置 quad，补上 3D RotationModule、gravity 和单行 UV 动画；`1st_Aniversary` 与 Mesh 战斗特效已能通过定义校验。
 - Trail：按 `TrailModule` 的 lifetime 保留 12 个历史位置，生成 `SimpleMesh` ribbon；宽度使用 `widthOverTrail`，颜色沿用粒子颜色并乘 0.7 alpha，**未实现 `colorOverTrail` 渐变**，也未做逐像素原机对照。`Confetti_1` 的 7 段因此恢复准入，但该颜色差异是已知限制。
 - OutSideLeft：`MC_OutSideLeft` 的 channel-1 分支从 0x2a5788c/0x2a579bc 读取原生 ±3000 位置并立即设置；内置移动现在直接映射该合同，恢复 116004001。
+- UI 特效缩放：UI prefab emitter 的 `pixelScale=100` 对应原生 canvas 的 0.01 父级；非战斗 effect 现在乘 0.01，战斗 `EffectResourceType=2` 仍乘 100。修复 101007004 的满屏“速度线”乱麻。
+- 互动语音：`prepare_interactions.py` 不再只选六名 standing 角色，改为全部可解析 reaction 组；补上 Kommy/Butter 等角色的精确语音路径。
 - 效果加载：`EffectLayer` 现在优先使用 entry manifest 的 `effectResources` URL，不再把所有非内置 effect 误报为“无 runtime definition”。
 - 怪物皮肤：类型 4/5 属于 `IsBattleStanding`，没有 `AllSkinInfo` 默认行时使用骨骼自带的 `Skin_None`，恢复 101003002/003/005 三段。
 - 准入快照：`admitted-replays.json` 只在新一轮准备时刷新，分类脚本不会覆盖它。
 
 ## 验证
 
-- `npm test`：357 通过。
+- `npm test`：359 通过。
 - `python -B -m unittest discover -s tests -p "test_*.py"`：50 通过（1 skip）。
 - `npm run build`：通过。
 - `npm run verify:site -- --pack … --url http://127.0.0.1:5194/trickcal/`：`ADMITTED {"candidates":2656,"accepted":649,"rejected":22,"resourceAccepted":649,"excludedFromStoryDirectory":0}`。
@@ -55,7 +64,7 @@
 
 ## 仍未证明
 
-- 战斗 UIParticle 投影、Mesh render mode 4 / TrailModule 尚未建立原生合同。
+- 战斗 UIParticle 投影、Mesh render mode 4 / TrailModule 的逐像素颜色渐变尚未与原机逐帧对照；Trail 的 `colorOverTrail` 仍未实现。
 - Unity Noise 内核、粒子 RNG 与 `OutSideLeft` 的完整原生实现未逐字节恢复。
 - 源音频缺失、Spine atlas 区域冲突属于原始资源/导出问题，不能通过替代资源修复。
 - 本记录是自动兼容性/准入结果，不是全部 628 段逐句逐帧与原机对照。

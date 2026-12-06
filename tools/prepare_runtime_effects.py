@@ -34,6 +34,10 @@ class RecoveredPreparer(assets.Preparer):
         name = source.removeprefix('source/device/AssetBundles/Android/')
         record = self.recovered.get(name)
         if not record:
+            snapshot_path = assets.SOURCE / source
+            if snapshot_path.is_file():
+                self.verified_local[source] = dict(currentLocalPath=str(snapshot_path), deviceSha256=hashlib.sha256(snapshot_path.read_bytes()).hexdigest(), snapshotMatches=False)
+                return self.verified_local[source]
             snapshot = self.verified_snapshot.get(source, {})
             snapshot_path = assets.SOURCE / source
             if snapshot.get('deviceSha256') and snapshot_path.is_file() and hashlib.sha256(snapshot_path.read_bytes()).hexdigest() == snapshot['deviceSha256']:
