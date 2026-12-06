@@ -26,9 +26,9 @@
 
 | 原因 | 数量 | 处理 |
 |---|---|---|
-| 特效无转换 runtime | 7 | `FX_RimChaos`/`FX_Lion` 的 Smoothstep 溶解、`FX_Alice`/`FX_KommySwim`/`FX_Naia`/`1st` 的 Mesh、`FX_Augment_MayoCool` 的 Scene gravity |
+| 特效无转换 runtime | 5 | `FX_RimChaos`/`FX_Lion` 的 Smoothstep 溶解、`FX_KommySwim` 的 URP Unlit shader、`FX_Augment_29`/`FX_Naia` 的 SubModule |
 | 源音频缺失 | 15 | Ner/Velvet/Butter/Ed/Renewa 等源文件不存在，保持拒绝 |
-| 滤镜无转换 runtime | 5 | `Confetti_1` 使用 Mesh render mode 4 / TrailModule |
+| 滤镜无转换 runtime | 7 | `Confetti_1` 的 TrailModule ribbon 尚未渲染 |
 | 缺移动动画 | 1 | `Serious_4` 不在对应骨骼 |
 | 未知移动键 | 1 | `OutSideLeft` 原生函数 0x799e98c 仅导出到 opaque helper，未恢复可执行合同 |
 | Spine 解码 | 1 | `BOdy` 区域在 atlas 中缺失（源资产内部不一致） |
@@ -40,6 +40,7 @@
 - 历史头像：无图标的 NPC 不再强制导出空头像。
 - 粒子：实现 `NoiseModule`、`RotationBySpeedModule`、`ClampVelocityModule`；OldTV 原始 GLSL、`FX_TEX_Tint` 已可准入；`Fire_1` 和 `FX_Rude_Skill_1_Roar` 因此通过。Noise 使用确定性平滑晶格，不宣称与 Unity 内核逐位一致。
 - 战斗投影：`DialogueEffectBase.SetData` RVA0x79a2d48 对 `EffectResourceType=2` 应用 `EffectScale*100`，`effects.ts` 已有该乘数；导出器现在把 prefab 祖先 scale/position 写入 runtime definition，并标记 `nativeProjection.verified`，恢复 10 段 `FX_Rude` 剧情。3D 倾斜和全局 canvas scale 仍按限制记录。
+- Mesh：导出 `ParticleSystemRenderer.m_Mesh` 的顶点/UV/三角形，支持 Unity 内置 quad，补上 3D RotationModule、gravity 和单行 UV 动画；`1st_Aniversary` 与 Mesh 战斗特效已能通过定义校验。`Confetti_1` 仍因 TrailModule ribbon 未实现而拒绝。
 - 效果加载：`EffectLayer` 现在优先使用 entry manifest 的 `effectResources` URL，不再把所有非内置 effect 误报为“无 runtime definition”。
 - 怪物皮肤：类型 4/5 属于 `IsBattleStanding`，没有 `AllSkinInfo` 默认行时使用骨骼自带的 `Skin_None`，恢复 101003002/003/005 三段。
 - 准入快照：`admitted-replays.json` 只在新一轮准备时刷新，分类脚本不会覆盖它。

@@ -1,5 +1,5 @@
 import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
-import {Assets,BLEND_MODES,Container,Sprite,Texture,Rectangle,Matrix,type IDestroyOptions} from 'pixi.js';
+import {Assets,BLEND_MODES,Container,DRAW_MODES,Sprite,SimpleMesh,Texture,Rectangle,Matrix,type IDestroyOptions} from 'pixi.js';
 import {evaluateUnityCurve,type UnityMinMaxCurve} from './effects.ts';
 import {createNativeParticleMesh,type NativeParticleMesh} from './native-particle-material.ts';
 
@@ -11,13 +11,15 @@ const finite=(v:unknown,fallback=0)=>{const n=number(v);return Number.isFinite(n
 const curve=(v:unknown,time:number,random=.5)=>{
   const data=object(v);return evaluateUnityCurve({...data,scalar:number(data.scalar),minScalar:number(data.minScalar)} as unknown as UnityMinMaxCurve,time,random);
 };
+export interface FilterMesh {vertices:number[][];uv0:number[][];triangles:number[]|number[][]|number[][][]}
 export interface FilterDefinition {
-  id:string;seed:number;phaseDurations:Record<string,number>;emitters:FilterEmitter[];
+  id:string;seed:number;phaseDurations:Record<string,number>;emitters:FilterEmitter[];meshes?:Record<string,FilterMesh>;
   nativeProjection?:{verified:boolean;reason?:string}|null;
 }
 export interface FilterEmitter {
   objectKey:string;path:string;phase:string;order:number;particle:Json;renderer:Json;transform:Json;ancestors?:Json[];pixelScale:number;
   sprites:{url:string;name:string;width:number;height:number;pivot:{x:number;y:number}}[];
+  meshKey?:string;
   material:{shaderName:string;shaderProperties:string[];data:Json;blend:Json;textureUrl?:string;textureRole?:string;textureTransform?:Json;
     nativeShader?:{language:string;fragment:string;sourceSha256:string};textures?:Record<string,{sampler?:{wrapU:number;wrapV:number}}>};
   canvasTransform?:{a:number;b:number;c:number;d:number;tx:number;ty:number};
@@ -26,6 +28,7 @@ export interface FilterParticle {
   emitterPath:string;textureUrl:string;x:number;y:number;width:number;height:number;rotation:number;
   anchorX:number;anchorY:number;color:number;alpha:number;blend:'normal'|'add';
   textureFrame?:{x:number;y:number;width:number;height:number};
+  mesh?:{positions:number[];uvs:number[];indices:number[]};
   nativeShader?:{time:number;color:[number,number,number,number];customData?:[number,number,number,number]};
   canvasTransform?:FilterEmitter['canvasTransform'];
 }
@@ -110,13 +113,12 @@ export function validateParticleDefinition(definition:FilterDefinition):void {
     if(!supportedShaders.has(emitter.material.shaderName)&&!native)fail('Unsupported original particle shader '+emitter.material.shaderName);
     for(const [name,module] of Object.entries(emitter.particle))if(object(module).enabled&&name.endsWith('Module')&&!supportedModules.has(name))fail('Unsupported source particle module '+name);
     const p=emitter.particle,initial=object(p.InitialModule),velocity=object(p.VelocityModule),shapeModule=object(p.ShapeModule),uv=object(p.UVModule),rotation=object(p.RotationModule);
-    if(![0,1].includes(number(emitter.renderer.m_RenderMode)))fail('Unsupported source particle render mode '+emitter.renderer.m_RenderMode);
+    if(![0,1,4].includes(number(emitter.renderer.m_RenderMode)))fail('Unsupported source particle render mode '+emitter.renderer.m_RenderMode);
+    if(number(emitter.renderer.m_RenderMode)===4&&(!emitter.meshKey||!definition.meshes?.[emitter.meshKey]))fail('Mesh render mode requires the original exported mesh');
     if(shapeModule.enabled&&![5,8,10,11,12,18].includes(number(shapeModule.type)))fail('Unsupported source particle shape '+shapeModule.type);
-    if(object(initial.gravityModifier).scalar&&curve(initial.gravityModifier,0)!==0)fail('Scene gravity is not exported');
     if(velocity.enabled&&['orbitalX','orbitalY','orbitalZ','radial'].some(k=>object(velocity[k]).scalar&&maximumCurve(velocity[k])!==0))fail('Unsupported orbital/radial VelocityModule');
-    if(rotation.enabled&&rotation.separateAxes&&['x','y'].some(k=>maximumCurve(rotation[k])!==0))fail('Unsupported 3D RotationModule');
+    if(rotation.enabled&&rotation.separateAxes&&['x','y'].some(k=>maximumCurve(rotation[k])!==0)&&!emitter.meshKey)fail('Unsupported 3D RotationModule');
     if(uv.enabled&&number(uv.timeMode)!==0)fail('Unsupported UVModule timeMode '+uv.timeMode);
-    if(uv.enabled&&number(uv.animationType)!==0)fail('Unsupported UVModule single-row animation');
     if(uv.enabled&&(number(uv.flipU)!==0||number(uv.flipV)!==0))fail('Unsupported UVModule random texture flip');
     if(object(object(p.EmissionModule).rateOverDistance).scalar&&maximumCurve(object(p.EmissionModule).rateOverDistance)!==0)fail('Unsupported distance emission');
     if(!(number(p.lengthInSec)>0)||!(number(p.simulationSpeed,1)>0))fail('Invalid particle duration or simulation speed');
@@ -158,7 +160,7 @@ function noiseOffset(position:Vec,module:Json,age:number,life:number,mix:number,
   }
   return out;
 }
-function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderTime:number):FilterParticle[]{
+function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderTime:number,meshes?:Record<string,FilterMesh>):FilterParticle[]{
   const p=emitter.particle,initial=object(p.InitialModule),emission=object(p.EmissionModule),shapeModule=object(p.ShapeModule),velocity=object(p.VelocityModule),sizes=object(p.SizeModule);
   const duration=number(p.lengthInSec,1),speed=number(p.simulationSpeed,1),t=seconds*speed-curve(p.startDelay,0),maxLife=maximumCurve(initial.startLifetime);
   if(t<0||!emission.enabled)return [];
@@ -203,6 +205,8 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
       displacement[axis]+=Number.isFinite(life)?accelerationIntegral(force[axis],progress,mix)*life*life:.5*curve(force[axis],0,mix)*age*age;
       movement[axis]+=Number.isFinite(life)?integral(force[axis],progress,mix)*life:curve(force[axis],0,mix)*age;
     }
+    const gravity=initial.gravityModifier===undefined?0:curve(initial.gravityModifier,progress,mix);
+    if(gravity){movement.y-=9.81*gravity*age;displacement.y-=.5*9.81*gravity*age*age;}
     const clampVelocity=object(p.ClampVelocityModule);
     if(clampVelocity.enabled){
       const before={...movement},speed=Math.hypot(movement.x,movement.y,movement.z),damp=Math.max(0,Math.min(1,number(clampVelocity.dampen))),
@@ -230,6 +234,8 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
     const r=emitter.renderer,stretched=r.m_RenderMode===1,pivot=vec(r.m_Pivot),originalHeight=height;
     if(stretched)height=height*number(r.m_LengthScale,1)+Math.hypot(direction.x,direction.y)*number(r.m_VelocityScale);
     const rotation=object(p.RotationModule),angular=rotation.enabled?(Number.isFinite(life)?integral(rotation.curve,progress,mix)*life:curve(rotation.curve,0,mix)*age):0;
+    const angular3=(value:unknown)=>value===undefined?0:rotation.enabled?(Number.isFinite(life)?integral(value,progress,mix)*life:curve(value,0,mix)*age):0;
+    const angularX=rotation.enabled&&rotation.separateAxes?angular3(rotation.x):0,angularY=rotation.enabled&&rotation.separateAxes?angular3(rotation.y):0;
     const rotBySpeed=object(p.RotationBySpeedModule);
     let bySpeed=0;
     if(rotBySpeed.enabled){
@@ -238,15 +244,30 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
       bySpeed=(rotBySpeed.separateAxes?curve(rotBySpeed.z??rotBySpeed.curve,u,mix):curve(rotBySpeed.curve,u,mix))*age;
     }
     const angle=stretched?-Math.atan2(direction.y,direction.x)+Math.PI/2:-curve(initial.startRotation,birthProgress,random())-angular-bySpeed;
-    const uv=object(p.UVModule),columns=Math.max(1,number(uv.tilesX,1)),rows=Math.max(1,number(uv.tilesY,1)),total=number(uv.mode)===1?Math.max(1,emitter.sprites.length):columns*rows;
+    let meshParticle:FilterParticle['mesh'];
+    if(emitter.meshKey){
+      const mesh=meshes?.[emitter.meshKey];if(!mesh)throw new Error('Missing original particle mesh for '+emitter.path+': '+emitter.meshKey);
+      const pivot=vec(emitter.renderer.m_Pivot),positions:number[]=[];
+      for(const vertex of mesh.vertices){
+        const lx=(vertex[0]-pivot.x)*width,ly=(vertex[1]-pivot.y)*height,lz=(number(vertex[2])-pivot.z)*width,
+          y1=ly*Math.cos(angularX)-lz*Math.sin(angularX),z1=ly*Math.sin(angularX)+lz*Math.cos(angularX),
+          x1=lx*Math.cos(angularY)+z1*Math.sin(angularY),
+          x2=x1*Math.cos(angle)-y1*Math.sin(angle),y2=x1*Math.sin(angle)+y1*Math.cos(angle),
+          wx=position.x+localPosition.x+x2,wy=position.y+localPosition.y+y2;
+        positions.push(wx*pixel,-wy*pixel);
+      }
+      const indices=(Array.isArray(mesh.triangles[0])?(mesh.triangles as (number[]|number[][])[]).flat(2):mesh.triangles) as number[];
+      meshParticle={positions,uvs:mesh.uv0.flatMap(a=>[a[0],1-a[1]]),indices};
+    }
+    const uv=object(p.UVModule),singleRow=number(uv.animationType)===1,columns=Math.max(1,number(uv.tilesX,1)),rows=Math.max(1,number(uv.tilesY,1)),total=singleRow?columns:number(uv.mode)===1?Math.max(1,emitter.sprites.length):columns*rows;
     const custom=object(p.CustomDataModule),customData=custom.enabled&&number(custom.mode0)===1?Array.from({length:4},(_,i)=>i<number(custom.vectorComponentCount0,4)?curve(custom['vector0_'+i],progress,mix):0) as [number,number,number,number]:undefined;
     const frameProgress=uv.enabled?curve(uv.frameOverTime,progress,mix)*number(uv.cycles,1)+curve(uv.startFrame,0,mix)/total:0,
-      frame=Math.min(total-1,Math.floor(((frameProgress%1)+1)%1*total)),textureFrame=uv.enabled&&number(uv.mode)===0?{x:frame%columns/columns,y:Math.floor(frame/columns)/rows,width:1/columns,height:1/rows}:undefined;
+      frame=Math.min(total-1,Math.floor(((frameProgress%1)+1)%1*total)),textureFrame=uv.enabled&&number(uv.mode)===0?{x:frame%columns/columns,y:(singleRow?number(uv.rowIndex,0):Math.floor(frame/columns))/rows,width:1/columns,height:1/rows}:undefined;
     const channel=(a:number,b:number)=>Math.round(Math.max(0,Math.min(1,a*b))*255);
     result.push({emitterPath:emitter.path,textureUrl:uv.enabled&&number(uv.mode)===1?emitter.sprites[frame]?.url??'':emitter.material.textureUrl??emitter.sprites[0]?.url??'',textureFrame,canvasTransform:emitter.canvasTransform,
-      x:(position.x+localPosition.x)*pixel,y:-(position.y+localPosition.y)*pixel,width:Math.abs(width*pixel),height:Math.abs(height*pixel),rotation:angle,
+      x:meshParticle?0:(position.x+localPosition.x)*pixel,y:meshParticle?0:-(position.y+localPosition.y)*pixel,width:Math.abs(width*pixel),height:Math.abs(height*pixel),rotation:angle,
       anchorX:.5-number(pivot.x),anchorY:.5-number(pivot.y)*(height?originalHeight/height:1),color:(channel(initialColor.r,overLife.r)<<16)|(channel(initialColor.g,overLife.g)<<8)|channel(initialColor.b,overLife.b),
-      alpha:Math.max(0,Math.min(1,initialColor.a*overLife.a)),blend:number(object(emitter.material.blend.destBlend).val)===1?'add':'normal',
+      alpha:Math.max(0,Math.min(1,initialColor.a*overLife.a)),blend:number(object(emitter.material.blend.destBlend).val)===1?'add':'normal',mesh:meshParticle,
       nativeShader:emitter.material.nativeShader?{time:shaderTime,color:[initialColor.r*overLife.r,initialColor.g*overLife.g,initialColor.b*overLife.b,initialColor.a*overLife.a],customData}:undefined});
   }
   return result;
@@ -257,7 +278,7 @@ export function sampleFilterParticles(definition:FilterDefinition,seconds:number
   validateParticleDefinition(definition);
   if(seconds<0||!Number.isFinite(seconds))return [];
   const start=definition.phaseDurations.Start??0,active=phase??(seconds<start?'Start':'Loop'),time=phase?seconds:active==='Loop'?seconds-start:seconds;
-  return definition.emitters.filter(e=>e.phase===active).flatMap(e=>emitterSamples(e,time,definition.seed,shaderTime));
+  return definition.emitters.filter(e=>e.phase===active).flatMap(e=>emitterSamples(e,time,definition.seed,shaderTime,definition.meshes));
 }
 export function particleDefinitionDuration(definition:FilterDefinition):number {
   return Math.max(0,...definition.emitters.map(e=>{
@@ -272,27 +293,36 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
   validateParticleDefinition(definition);
   const urls=[...new Set(definition.emitters.flatMap(e=>[...e.sprites.map(s=>s.url),...(e.material.textureUrl?[e.material.textureUrl]:[])]))],textures=new Map<string,Texture>(),frames=new Map<string,Texture>();
   await Promise.all(urls.map(async url=>textures.set(url,await Assets.load<Texture>(url))));
-  const view=new Container();view.eventMode='none';const sprites:(Sprite|NativeParticleMesh)[]=[];let elapsed=0,shaderElapsed=0,ending=false;
+  const view=new Container();view.eventMode='none';const sprites:(Sprite|NativeParticleMesh|SimpleMesh)[]=[];let elapsed=0,shaderElapsed=0,ending=false;
   const canvas=(target:Container,p:FilterParticle)=>{if(p.canvasTransform)applyParticleCanvasTransform(target,p.canvasTransform);};
   const render=()=>{
     const particles=sampleFilterParticles(definition,elapsed,ending?'End':undefined,shaderElapsed);
     for(let i=0;i<Math.max(particles.length,sprites.length);i++){
-      const p=particles[i];let sprite:Sprite|NativeParticleMesh|undefined=sprites[i];if(!p){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
+      const p=particles[i];let sprite:Sprite|NativeParticleMesh|SimpleMesh|undefined=sprites[i];if(!p){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
       let texture=textures.get(p.textureUrl);if(!texture)throw new Error('Original filter texture unavailable: '+p.textureUrl);
       if(p.textureFrame){const f=p.textureFrame,key=p.textureUrl+':'+[f.x,f.y,f.width,f.height].join(',');let cropped=frames.get(key);if(!cropped){cropped=new Texture(texture.baseTexture,new Rectangle(f.x*texture.width,f.y*texture.height,f.width*texture.width,f.height*texture.height));frames.set(key,cropped);}texture=cropped;}
+      if(p.mesh){
+        if(sprite&&!(sprite instanceof SimpleMesh)){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});sprite=undefined;}
+        if(!sprite){sprite=new SimpleMesh(texture,new Float32Array(p.mesh.positions),new Float32Array(p.mesh.uvs),new Uint16Array(p.mesh.indices),DRAW_MODES.TRIANGLES);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;}
+        else{sprite.vertices=new Float32Array(p.mesh.positions);sprite.texture=texture;}
+        sprite.visible=true;sprite.tint=p.color;sprite.alpha=p.alpha;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;canvas(sprite,p);continue;
+      }
       if(p.nativeShader){
-        if(sprite instanceof Sprite){sprite.destroy({texture:false,baseTexture:false});sprite=undefined;}
+        if(sprite&&!('view' in sprite)){sprite.destroy({texture:false,baseTexture:false});sprite=undefined;}
         if(!sprite){const emitter=definition.emitters.find(e=>e.path===p.emitterPath)!;sprite=createNativeParticleMesh(emitter);sprites[i]=sprite;view.addChild(sprite.view);}
         if('view' in sprite){sprite.view.visible=true;sprite.update(p,texture);canvas(sprite.view,p);}continue;
       }
-      if(!(sprite instanceof Sprite)){sprite?.dispose();sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;}
+      if(!(sprite instanceof Sprite)){
+        if(sprite){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}
+        sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;
+      }
       sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);sprite.width=p.width;sprite.height=p.height;
       sprite.rotation=p.rotation;sprite.tint=p.color;sprite.alpha=p.alpha;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
     }
   };
   render();return {view,update:dt=>{elapsed+=dt;shaderElapsed+=dt;render();},end:()=>{ending=true;elapsed=0;render();return Math.max(definition.phaseDurations.End??0,...definition.emitters.filter(e=>e.phase==='End').map(e=>maximumCurve(object(e.particle.InitialModule).startLifetime)));},
-    dispose:()=>{for(const sprite of sprites)if(sprite&&'view' in sprite)sprite.dispose();view.destroy({children:true,texture:false,baseTexture:false});for(const frame of frames.values())frame.destroy(false);}};
+    dispose:()=>{for(const sprite of sprites){if(!sprite)continue;if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}view.destroy({children:true,texture:false,baseTexture:false});for(const frame of frames.values())frame.destroy(false);}};
 }
 function colorPlayback(color:{color:number;alpha:number}):FilterPlayback {
   const sprite=new Sprite(Texture.WHITE);sprite.anchor.set(.5);sprite.tint=color.color;sprite.alpha=color.alpha;sprite.eventMode='none';

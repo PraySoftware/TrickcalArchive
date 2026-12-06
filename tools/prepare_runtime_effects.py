@@ -12,6 +12,7 @@ from pathlib import Path
 
 import prepare_assets as assets
 from prepare_filters import json_finite
+from UnityPy.helpers.MeshHelper import MeshHandler
 
 
 class RecoveredPreparer(assets.Preparer):
@@ -75,6 +76,7 @@ def export_definition(prep, name, source, native=False):
         return (node_path(str(parent['m_GameObject']['m_PathID'])) + '/' if parent else '') + gos[gid]['m_Name']
     phases = {gos[str(t['m_GameObject']['m_PathID'])]['m_Name']: t['lengthInSec'] for o, t in objects if o.type.name == 'ParticleSystem' and gos[str(t['m_GameObject']['m_PathID'])]['m_Name'] in ['Start', 'Loop', 'End']}
     emitters = []
+    meshes = {}
     for obj, particle in objects:
         if obj.type.name != 'ParticleSystem' or not particle['EmissionModule']['enabled']:
             continue
@@ -169,6 +171,19 @@ def export_definition(prep, name, source, native=False):
             sprite = prep.object(row).read()
             url = prep.export(row, 'runtime-particles', filename=row['name'] + '_' + key.rsplit(':', 1)[1] + '.png', suffix='.png')
             sprites.append(dict(url=url, name=row['name'], width=sprite.m_Rect.width, height=sprite.m_Rect.height, pivot=dict(x=sprite.m_Pivot.x, y=sprite.m_Pivot.y)))
+        mesh_key = assets.ref_key(obj.assets_file, renderer.get('m_Mesh', {}))
+        if mesh_key and int(renderer.get('m_RenderMode', 0)) == 4 and mesh_key not in meshes:
+            if mesh_key.endswith(':10202'):
+                meshes[mesh_key] = dict(objectKey=mesh_key, name='Unity Built-in Quad',
+                    vertices=[[-.5, -.5, 0], [.5, -.5, 0], [.5, .5, 0], [-.5, .5, 0]],
+                    uv0=[[0, 0], [1, 0], [1, 1], [0, 1]], uv1=[[0, 0], [1, 0], [1, 1], [0, 1]],
+                    normals=[[0, 0, -1]] * 4, triangles=[[0, 1, 2], [0, 2, 3]])
+            else:
+                row = prep.by_key(mesh_key)
+                handler = MeshHandler(prep.object(row).read())
+                handler.process()
+                meshes[mesh_key] = dict(objectKey=mesh_key, name=row['name'], vertices=handler.m_Vertices, uv0=handler.m_UV0, uv1=handler.m_UV1,
+                                        normals=handler.m_Normals, triangles=handler.get_triangles())
         path = node_path(gid)
         phase = next((v for v in ['Start', 'Loop', 'End'] if '/' + v + '/' in path), 'Loop')
         ancestors = []
@@ -198,14 +213,14 @@ def export_definition(prep, name, source, native=False):
             pixel_scale = 1
             canvas_transform = dict(a=canvas['a'], b=-canvas['b'], c=-canvas['c'], d=canvas['d'], tx=canvas['tx'], ty=-canvas['ty'])
         emitters.append(dict(objectKey=assets.unity_key(obj), path=path, phase=phase, order=hierarchy_order[gid], particle=particle, renderer=renderer,
-                             transform=by_go[gid], ancestors=ancestors, pixelScale=pixel_scale, canvasTransform=canvas_transform, sprites=sprites, uiParticle=ui.get(pid, dict(runtimeAdded=True)),
+                             transform=by_go[gid], ancestors=ancestors, pixelScale=pixel_scale, canvasTransform=canvas_transform, sprites=sprites, meshKey=mesh_key if int(renderer.get('m_RenderMode', 0)) == 4 else None, uiParticle=ui.get(pid, dict(runtimeAdded=True)),
                              material=dict(shaderName=shader['m_Name'], nativeShader=native_shader, shaderEvidence=prep.shader_evidence[shader_key], shaderProperties=[v['m_Name'] for v in shader['m_PropInfo']['m_Props']], data=material,
                                            textureUrl=texture_url, textureRole=primary_slot, textures=resolved_textures, textureTransform=env, blend=shader['m_SubShaders'][0]['m_Passes'][0]['m_State']['rtBlend0'])))
     if not emitters:
         raise ValueError('No emitted UI particles in source prefab')
     return json_finite(dict(id=name, kind='UnityParticleFilter', source=source, sourceSha256=prep.verify_bundle(source)['deviceSha256'], phaseDurations=phases,
                             nativeProjection=dict(verified=True, reason='EffectResourceType=2 applies EffectScale*100 in EffectLayer; prefab ancestor scale/position applied here. Global canvas scale is 1; 3D tilt is not independently verified.') if native else None,
-                            seed=0xF17E12, seedPolicy='Explicit deterministic web seed; not the native Unity random stream.', emitters=sorted(emitters, key=lambda value: value['order'])))
+                            seed=0xF17E12, seedPolicy='Explicit deterministic web seed; not the native Unity random stream.', meshes=meshes, emitters=sorted(emitters, key=lambda value: value['order'])))
 
 
 def main():
