@@ -116,7 +116,7 @@ export class StoryScene {
     this.titleAnimation=new PrefabAnimation(options.titleAnimation);
     this.clearTextAnimation=new PrefabAnimation(options.clearTextAnimation);
     this.infoAnimation=new PrefabAnimation(options.infoAnimation);
-    this.body=new TmpTextBox(new TmpFontLibrary(options.tmpFonts),{fontName:'SystemFontOthers',outline:.25});
+    this.body=new TmpTextBox(new TmpFontLibrary(options.tmpFonts),{fontName:'SystemFontOthers'});
     this.audio=new AudioDirector({...options.manifest.audio,...Object.fromEntries(Object.entries(options.interactionData.assets).map(([key,asset])=>[key,asset.url]))});
     this.scriptReactions=new ScriptReactionDirector(request=>this.audio.playReaction(request.key,request.gain),sound=>this.audio.stopCue(sound));
     this.costumeEffects=new InteractionEffects({definitions:this.costumeEffectDefinitions,getActorView:slot=>this.actors.getActorView(slot),getBonePosition:(slot,name)=>{
@@ -491,7 +491,10 @@ export class StoryScene {
     this.body.setTypography({fontName:sourceStyle?.fontName??this.body.library.fontNameForKey(sourceText?.fontKey)??'SystemFontOthers',characterSpacing:sourceStyle?.m_characterSpacing??0,lineSpacing:sourceStyle?.m_lineSpacing??0,kerning:sourceStyle?.m_enableKerning!==0});
     const contentWidth=manga?(narration?532:714):type===7?(view.getRect(sourceTextPath)?.width??808):[14,15,16,19].includes(type)?this.width-360:1334;
     const align=sourceStyle?.m_HorizontalAlignment===1?'left':sourceStyle?.m_HorizontalAlignment===4?'right':'center';
-    this.body.visible=true;this.body.setText(s.text,contentWidth,size,align,undefined,scenarioTextColor(Number(e.DialogueEventType),type===13||[14,15].includes(type)?0xffffff:0x323232));
+    const textColor=scenarioTextColor(Number(e.DialogueEventType),type===13||[14,15].includes(type)?0xffffff:0x323232);
+    const outlined=type===13||[14,15].includes(type);
+    this.body.setOutline(outlined?.25:0,textColor===0xffffff?[0,0,0,1]:[1,1,1,1]);
+    this.body.visible=true;this.body.setText(s.text,contentWidth,size,align,undefined,textColor);
     let textPath=sourceTextPath;
     if(['FixText/NormalText','FixText/ClearText'].includes(key)){view.setActive(path+'/Text',!behindText);view.setActive(path+'/BehindText',behindText);}
     if(type===13)view.setRect(textPath,{m_SizeDelta:{x:this.body.measuredWidth,y:this.body.measuredHeight}});
@@ -608,7 +611,7 @@ export class StoryScene {
     const node=view.getNode(key==='MangaText/MangaNormalText'?root+'/Base':root)!;
     this.retiredTexts.push({view,body:this.body,node,scaleX:node.scale.x,scaleY:node.scale.y,epoch:p.epoch,time:0,duration:p.duration,motion:p.motion??'bounce'});
     this.views.delete(key);this.activeView=undefined;this.bubbleMotion=undefined;
-    this.body=new TmpTextBox(this.body.library,{fontName:'SystemFontOthers',outline:.25});
+    this.body=new TmpTextBox(this.body.library,{fontName:'SystemFontOthers'});
     const pending=Promise.all([this.body.ready,PrefabView.create(this.options.layout,this.storyManifest(),root,this.width,this.height)]).then(([,replacement])=>{
       if(this.dead){replacement.destroy({children:true});return;}
       replacement.resize(this.width,this.height);replacement.visible=false;this.views.set(key,replacement);

@@ -20,7 +20,7 @@ export interface TmpTextOptions {
   width:number;fontSize:number;align?:'left'|'center'|'right';lineHeight?:number;color?:number;
   fontName?:string;fallbackOrder?:string[];kerning?:boolean;characterSpacing?:number;lineSpacing?:number;
 }
-export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial;outline?:number}
+export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial;outline?:number;outlineColor?:[number,number,number,number]}
 interface IndexedFont {record:TmpFontRecord;characters:Map<number,TmpCharacter>;glyphs:Map<number,TmpGlyph>;pairs:Map<string,Pair>}
 
 /** All metrics come from the shipped TMP tables. No canvas measurement or browser font fallback. */
@@ -249,8 +249,11 @@ export class TmpTextBox extends Container {
   setTypography(options:Pick<TmpTextBoxOptions,'fontName'|'characterSpacing'|'lineSpacing'|'kerning'>){
     Object.assign(this.options,options);
   }
-  setMaterial(material:TmpMaterial|string|undefined){
-    if(typeof material==='string'){this.options.materialKey=material;this.options.material=undefined;}
+  setOutline(width:number,color?:[number,number,number,number]){
+    if(this.options.outline===width&&this.options.outlineColor===color)return;
+    this.options.outline=width;this.options.outlineColor=color;this.lastKey='';this.renderGlyphs();
+  }
+  setMaterial(material:TmpMaterial|string|undefined){    if(typeof material==='string'){this.options.materialKey=material;this.options.material=undefined;}
     else{this.options.material=material;this.options.materialKey=undefined;}
     this.lastKey='';this.renderGlyphs();
   }
@@ -279,7 +282,7 @@ export class TmpTextBox extends Container {
       const textColor=[((glyph.color>>16)&255)/255,((glyph.color>>8)&255)/255,(glyph.color&255)/255,glyph.alpha];
       const outline=this.options.outline??0;
       const outlineWidth=Math.max(params.outlineWidth*params.ratioA*.5,outline);
-      const outlineColor=outline>0?[1,1,1,1]:params.outlineColor;
+      const outlineColor=outline>0?(this.options.outlineColor??[1,1,1,1]):params.outlineColor;
       const shader=new TmpSdfShader(Program.from(vertex,fragment),{uSampler:texture,uTextColor:textColor,uFaceColor:params.faceColor,uOutlineColor:outlineColor,
         uUnderlayColor:params.underlayColor,uFaceThreshold:.5-(params.faceDilate+weight)*params.ratioA*.5,uOutlineWidth:outlineWidth,
         uSoftness:params.outlineSoftness*params.gradientScale*params.ratioA,uUnderlayThreshold:.5-(params.underlayDilate*params.ratioC+weight*params.ratioA)*.5,
