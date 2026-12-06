@@ -116,7 +116,7 @@ export class StoryScene {
     this.titleAnimation=new PrefabAnimation(options.titleAnimation);
     this.clearTextAnimation=new PrefabAnimation(options.clearTextAnimation);
     this.infoAnimation=new PrefabAnimation(options.infoAnimation);
-    this.body=new TmpTextBox(new TmpFontLibrary(options.tmpFonts),{fontName:'SystemFontOthers'});
+    this.body=new TmpTextBox(new TmpFontLibrary(options.tmpFonts),{fontName:'SystemFontOthers',outline:.25});
     this.audio=new AudioDirector({...options.manifest.audio,...Object.fromEntries(Object.entries(options.interactionData.assets).map(([key,asset])=>[key,asset.url]))});
     this.scriptReactions=new ScriptReactionDirector(request=>this.audio.playReaction(request.key,request.gain),sound=>this.audio.stopCue(sound));
     this.costumeEffects=new InteractionEffects({definitions:this.costumeEffectDefinitions,getActorView:slot=>this.actors.getActorView(slot),getBonePosition:(slot,name)=>{
@@ -608,7 +608,7 @@ export class StoryScene {
     const node=view.getNode(key==='MangaText/MangaNormalText'?root+'/Base':root)!;
     this.retiredTexts.push({view,body:this.body,node,scaleX:node.scale.x,scaleY:node.scale.y,epoch:p.epoch,time:0,duration:p.duration,motion:p.motion??'bounce'});
     this.views.delete(key);this.activeView=undefined;this.bubbleMotion=undefined;
-    this.body=new TmpTextBox(this.body.library,{fontName:'SystemFontOthers'});
+    this.body=new TmpTextBox(this.body.library,{fontName:'SystemFontOthers',outline:.25});
     const pending=Promise.all([this.body.ready,PrefabView.create(this.options.layout,this.storyManifest(),root,this.width,this.height)]).then(([,replacement])=>{
       if(this.dead){replacement.destroy({children:true});return;}
       replacement.resize(this.width,this.height);replacement.visible=false;this.views.set(key,replacement);
@@ -650,3 +650,6 @@ export class StoryScene {
   whenReady(){return this.pendingEntry;}
   destroy(){this.scriptReactions.clear();this.specialEvents.clear();this.movie.clear();this.movieTransition?.finish();this.compositeFade.clear();this.clearRetiredNarration();this.dead=true;this.version++;this.moves.clear();this.interactionAudio.clear();this.interactionEffects.destroy();this.costumeEffects.destroy();this.effects.destroy({children:true});this.unsubscribe?.();this.audio.stop();this.options.app.stage.off('pointertap',this.advance);this.body.removeFromParent();this.body.destroy();this.actors.destroy({children:true});this.controls.destroy({children:true});for(const view of this.views.values())view.destroy({children:true});this.root.destroy({children:true});}
 }
+
+
+

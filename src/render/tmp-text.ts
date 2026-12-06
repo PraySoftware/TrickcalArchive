@@ -20,7 +20,7 @@ export interface TmpTextOptions {
   width:number;fontSize:number;align?:'left'|'center'|'right';lineHeight?:number;color?:number;
   fontName?:string;fallbackOrder?:string[];kerning?:boolean;characterSpacing?:number;lineSpacing?:number;
 }
-export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial}
+export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial;outline?:number}
 interface IndexedFont {record:TmpFontRecord;characters:Map<number,TmpCharacter>;glyphs:Map<number,TmpGlyph>;pairs:Map<string,Pair>}
 
 /** All metrics come from the shipped TMP tables. No canvas measurement or browser font fallback. */
@@ -277,8 +277,11 @@ export class TmpTextBox extends Container {
       for(const keyword of params.unsupportedKeywords)if(!this.diagnostics.some(d=>d.code==='unsupported-material-'+keyword))this.diagnostics.push({code:'unsupported-material-'+keyword,message:'TMP material keyword has no renderer implementation: '+keyword});
       const weight=(glyph.bold?params.weightBold:params.weightNormal)/4;
       const textColor=[((glyph.color>>16)&255)/255,((glyph.color>>8)&255)/255,(glyph.color&255)/255,glyph.alpha];
-      const shader=new TmpSdfShader(Program.from(vertex,fragment),{uSampler:texture,uTextColor:textColor,uFaceColor:params.faceColor,uOutlineColor:params.outlineColor,
-        uUnderlayColor:params.underlayColor,uFaceThreshold:.5-(params.faceDilate+weight)*params.ratioA*.5,uOutlineWidth:params.outlineWidth*params.ratioA*.5,
+      const outline=this.options.outline??0;
+      const outlineWidth=Math.max(params.outlineWidth*params.ratioA*.5,outline);
+      const outlineColor=outline>0?[1,1,1,1]:params.outlineColor;
+      const shader=new TmpSdfShader(Program.from(vertex,fragment),{uSampler:texture,uTextColor:textColor,uFaceColor:params.faceColor,uOutlineColor:outlineColor,
+        uUnderlayColor:params.underlayColor,uFaceThreshold:.5-(params.faceDilate+weight)*params.ratioA*.5,uOutlineWidth:outlineWidth,
         uSoftness:params.outlineSoftness*params.gradientScale*params.ratioA,uUnderlayThreshold:.5-(params.underlayDilate*params.ratioC+weight*params.ratioA)*.5,
         uUnderlaySoftness:params.underlaySoftness*params.gradientScale*params.ratioC,uUnderlayEnabled:params.underlayEnabled?1:0,uWorldAlpha:1,
         uUnderlayOffset:[params.underlayOffsetX*params.ratioC*params.gradientScale/font.record.data.m_AtlasWidth,-params.underlayOffsetY*params.ratioC*params.gradientScale/font.record.data.m_AtlasHeight]});
@@ -291,3 +294,6 @@ export class TmpTextBox extends Container {
   }
   override destroy(options?:boolean|IDestroyOptions){this.dead=true;this.clearGlyphs();this.textures.clear();super.destroy(options);}
 }
+
+
+
