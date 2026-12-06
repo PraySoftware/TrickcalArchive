@@ -26,11 +26,20 @@ import {progressEndUid,dialogueProgress} from '../engine/progress.ts';
 import {previewAffinityLevel} from '../engine/interactions.ts';
 import {formatInfoText} from '../engine/info-text.ts';
 import {sourceSpineSkin,type CostumeSettings} from '../engine/costumes.ts';
+import {resolveFrameActor,actorVariantKey} from '../engine/actor-variants.ts';
+import {sharedCGAnimation} from './shared-cg.ts';
+import {ScriptReactionDirector} from '../engine/script-reactions.ts';
+import {CompositeFade} from './composite-fade.ts';
+import {DialogueMovie} from './movie.ts';
+import {SpecialEventDispatcher,resolveSpecialBGM,type SpecialEventPorts} from '../engine/special-events.ts';
+import {preparedAudioURL} from '../engine/prepared-media.ts';
+import {dialogueVoiceKey} from '../engine/dialogue-voice.ts';
+import {assetURL} from '../engine/asset-mount.ts';
 
 const ROOT='WindowDialogue';
 const identity=():CameraState=>({x:0,y:0,scaleX:1,scaleY:1,rotation:0});
 const bubblePositions:Record<number,[number,number]>={1:[-550,200],2:[-550,-200],3:[-180,200],4:[-180,-200],5:[-200,200],6:[-200,-200],7:[200,200],8:[200,-200],9:[550,200],10:[550,-200],11:[-650,450],12:[-650,-450],13:[650,450],14:[650,-450],15:[-750,450],16:[-750,-450],17:[750,450],18:[750,-450]};
-export interface SceneOptions {app:Application;manifest:GameManifest;layout:UILayout;player:StoryPlayer;onAction:(name:string,value?:unknown)=>void;playerName:string;episodeOrder:number;onUISound:(cue:{key:string})=>void;moveTable:Record<string,MoveRow[]>;tmpFonts:TmpFontFile;emoticonTable:Record<string,EmoticonRow>;effectTable:Record<string,EffectRow>;transitionData:TransitionData;interactionData:InteractionData;titleAnimation:PrefabAnimationData;clearTextAnimation:PrefabAnimationData;infoAnimation:PrefabAnimationData;mindRevertAnimation?:MindRevertAnimation;mindEffects:MindEffectsDefinition;affinityLevel?:number;reactionLevel?:number;costumes?:CostumeSettings}
+export interface SceneOptions {app:Application;manifest:GameManifest;layout:UILayout;player:StoryPlayer;onAction:(name:string,value?:unknown)=>void;playerName:string;episodeOrder:number;onUISound:(cue:{key:string})=>void;moveTable:Record<string,MoveRow[]>;tmpFonts:TmpFontFile;emoticonTable:Record<string,EmoticonRow>;effectTable:Record<string,EffectRow>;transitionData:TransitionData;interactionData:InteractionData;titleAnimation:PrefabAnimationData;clearTextAnimation:PrefabAnimationData;infoAnimation:PrefabAnimationData;mindRevertAnimation?:MindRevertAnimation;mindEffects:MindEffectsDefinition;affinityLevel?:number;reactionLevel?:number;costumes?:CostumeSettings;specialEventPorts?:SpecialEventPorts}
 
 /** One source-coordinate stage; only the outer container follows browser size. */
 export class StoryScene {
@@ -38,6 +47,13 @@ export class StoryScene {
   readonly world=new Container();
   readonly actors=new ActorLayer({onInteraction:event=>this.onInteraction(event),onEndRequest:event=>event.gesture==='tickle'&&(this.interactionAudio?.deferEnd(event.slot,event.apply)??false)});
   readonly audio:AudioDirector;
+  readonly scriptReactions:ScriptReactionDirector;
+  readonly movie:DialogueMovie;
+  private specialEvents:SpecialEventDispatcher;
+  private audioLanguage:'kor'|'jpn'|'original'='kor';
+  private movieView=new Sprite(Texture.EMPTY);
+  private movieTransition?:{finish:()=>void};
+  private compositeFade=new CompositeFade();
   readonly controls:StoryControls;
   readonly mindControls:MindControls;
   readonly mindEffects:MindEffects;
@@ -102,6 +118,7 @@ export class StoryScene {
     this.infoAnimation=new PrefabAnimation(options.infoAnimation);
     this.body=new TmpTextBox(new TmpFontLibrary(options.tmpFonts),{fontName:'SystemFontOthers'});
     this.audio=new AudioDirector({...options.manifest.audio,...Object.fromEntries(Object.entries(options.interactionData.assets).map(([key,asset])=>[key,asset.url]))});
+    this.scriptReactions=new ScriptReactionDirector(request=>this.audio.playReaction(request.key,request.gain),sound=>this.audio.stopCue(sound));
     this.costumeEffects=new InteractionEffects({definitions:this.costumeEffectDefinitions,getActorView:slot=>this.actors.getActorView(slot),getBonePosition:(slot,name)=>{
       const spine=this.actors.getActorView(slot)?.children.find(c=>c instanceof Spine) as Spine|undefined,bone=spine?.skeleton.findBone(name);
       return bone?{x:bone.worldX,y:bone.worldY}:undefined;
@@ -114,11 +131,19 @@ export class StoryScene {
     this.effects=new EffectLayer({manifest:options.manifest,emoticonTable:options.emoticonTable,effectTable:options.effectTable,onSound:key=>this.audio.playCue(key,'sfx')});
     this.filters=new FilterLayer({manifest:options.manifest,width:this.width,height:this.height});
     this.transitions=new TransitionLayer({data:options.transitionData,manifest:options.manifest,width:this.width,height:this.height});
+    this.specialEvents=new SpecialEventDispatcher(options.specialEventPorts??{profile:{getName:()=>options.playerName,requestName:async()=>{throw Error('Name entry requires an embedding profile port');}}});
+    this.movieView.anchor.set(.5);this.movieView.visible=false;
+    this.movie=new DialogueMovie({transition:(type,signal)=>this.playMovieTransition(type,signal),onVideo:video=>{
+      const old=this.movieView.texture;this.movieView.texture=video?Texture.from(video as HTMLVideoElement):Texture.EMPTY;
+      if(old!==Texture.EMPTY)old.destroy(true);this.movieView.visible=Boolean(video);this.resize();
+    },onComplete:()=>this.refreshControls(),onError:error=>{this.diagnostics.push(String(error));options.onAction('error',error);}});
     this.moves=new MoveTimeline({table:options.moveTable,coordinateSpace:'unity',actors:{getActorView:slot=>{
       const view=this.actors.getActorView(slot);if(!view)return undefined;
       let proxy=this.moveProxies.get(view);
       if(!proxy){proxy={get x(){return view.x;},set x(v){view.x=v;},get y(){return -view.y;},set y(v){view.y=-v;},get rotation(){return -view.rotation;},set rotation(v){view.rotation=-v;},get alpha(){return view.alpha;},set alpha(v){view.alpha=v;},scale:view.scale};this.moveProxies.set(view,proxy);}return proxy;
-    },getActorColor:slot=>this.actors.getColor(slot),playAnimation:(slot,name,loop)=>this.actors.playAnimation(slot,name,loop)}});
+    },getActorColor:slot=>this.actors.getColor(slot),playAnimation:(slot,name,loop)=>this.actors.playAnimation(slot,name,loop),
+      acquireRenderTextureFade:(slot,alpha)=>{const view=this.actors.getActorView(slot);return view?this.compositeFade.acquire(slot,view,alpha):undefined;},
+      releaseRenderTextureFade:(slot,alpha)=>this.compositeFade.release(slot,alpha)}});
     this.controls=new StoryControls({layout:options.layout,manifest:options.manifest,width:this.width,height:this.height,onAction:(name,value)=>this.action(name,value),onSound:options.onUISound});
     const mindSource=options.manifest.uiSpines?.[MIND_PATHS.manga+'/Spine'],youngchun=options.manifest.actors.youngchun;
     this.mindControls=new MindControls({layout:options.layout,manifest:options.manifest,width:this.width,height:this.height,onAction:name=>this.action(name),onSound:options.onUISound,revertAnimation:options.mindRevertAnimation,
@@ -150,11 +175,13 @@ export class StoryScene {
     }
   }
   setVoiceSources(sources?:Record<string,string>,replay=true){
-    this.interactionAudio.clear();this.actors.cancelPendingEnd();this.audio.setVoiceSources(sources);
+    this.audioLanguage=sources?'jpn':'kor';this.scriptReactions.clear();this.interactionAudio.clear();this.actors.cancelPendingEnd();this.audio.setVoiceSources(sources);
+    if(replay&&this.last?.event)this.scriptReactions.enter(this.last.event,this.options.manifest.scriptReactionSpeakers??{heroes:{},npcs:[]});
     const event=this.last?.event,epoch=this.epoch;
     if(replay){
       const settled=this.options.player.waitForVoiceReplay(epoch);
-      const sound=event?.Voice?this.audio.replayVoice(String(event.Voice),Number(event.VoiceVolume??1),settled):null;
+      const key=event&&dialogueVoiceKey(event,this.options.manifest.scriptReactionSpeakers);
+      const sound=key?this.audio.replayVoice(key,Number(event?.VoiceVolume??1),settled):null;
       if(!sound)settled(0);
     }
   }
@@ -168,7 +195,7 @@ export class StoryScene {
     for(const [path,view] of loaded){this.views.set(path,view);view.visible=false;this.root.addChild(view);}
     await Promise.all([this.controls.load(),this.mindControls.load()]);
     // Source WindowDialogue siblings: Manga/Fix/Title text < Mind < Transition < UI.
-    this.root.addChild(this.mindBackground,this.mindEffects,this.transitions,this.controls,this.mindControls);this.resize();
+    this.root.addChild(this.mindBackground,this.mindEffects,this.movieView,this.transitions,this.controls,this.mindControls);this.resize();
     this.unsubscribe=this.options.player.subscribe(s=>this.update(s));
     this.options.player.start();
     await this.pendingEntry;
@@ -176,6 +203,7 @@ export class StoryScene {
   private advance=(event?:FederatedPointerEvent)=>{
     if(this.actors.consumeAdvance(event))return;
     this.audio.unlock();
+    if(!this.movie.isEndEffect){void this.movie.resume();this.movie.setUIVisible(!this.movie.uiVisible);this.refreshControls();return;}
     if(this.hidden){this.setHidden(false);return;}
     if(this.blocked||!this.ready)return;
     this.options.player.advance();
@@ -192,6 +220,7 @@ export class StoryScene {
       if(name==='mind')this.options.player.enterMind();else this.options.player.revertMind();
     }
     else if(name==='auto')this.options.player.setAuto(Boolean(value));
+    else if(name==='skip'&&!this.movie.isEndEffect){const token=this.movie.requestSkip();if(token!==null)this.options.onAction('movieSkip',token);return;}
     else if(name==='interaction'){this.interaction=Boolean(value);this.actors.setInteractionsEnabled(this.interaction);}
     else if(name==='aside'){
       this.aside=Boolean(value);if(this.options.costumes)this.options.costumes.enabled=this.aside;
@@ -208,9 +237,11 @@ export class StoryScene {
   async refreshCostumes(){
     const frame=this.last?.characters;if(!frame)return;
     this.aside=this.options.costumes?.enabled??this.aside;this.interactionAudio.clear();this.actors.cancelPendingEnd();
-    const replacements=new Map<number,{asset:ActorPose['asset'];skin?:string}>();
-    frame.Characters.forEach((uid,slot)=>{const base=this.options.manifest.characters[String(uid)],outfit=this.options.costumes?.selected(uid);
-      const asset=outfit?.actor??(base&&this.options.manifest.actors[base.assetId]);if(asset)replacements.set(slot,{asset,skin:outfit?.spineSkin??sourceSpineSkin(frame,slot)});
+    const replacements=new Map<number,Pick<ActorPose,'asset'|'skin'|'nativeSkinDefault'|'blendingRows'>>();
+    frame.Characters.forEach((uid,slot)=>{if(!uid)return;const outfit=this.options.costumes?.selected(uid);
+      const type=nums(frame.CharacterTypes)[slot]??0,variant=actorVariantKey(type,uid,strings(frame.SkinKeys)[slot]??'Normal');
+      const skinUid=outfit?.uid??this.options.manifest.actorSkinUids?.[variant];
+      const asset=outfit?.actor??resolveFrameActor(this.options.manifest,frame,slot);if(asset)replacements.set(slot,{asset,skin:outfit?.spineSkin??(strings(frame.Skins)[slot]||this.options.manifest.actorSkinDefaults?.[variant]||sourceSpineSkin(frame,slot)),nativeSkinDefault:!outfit&&this.options.manifest.actorVariants?([0,2,4,5].includes(type)?'Normal':'Shadow_Off'):undefined,blendingRows:skinUid===undefined?undefined:this.options.manifest.animationBlending?.[skinUid]??[]});
     });
     await this.actors.replaceAssets(replacements);await this.syncCostumeEffects();this.refreshControls();
     if(this.last)this.layoutText(this.last);
@@ -229,9 +260,10 @@ export class StoryScene {
   }
   private refreshControls(){
     const s=this.last;if(!s)return;
-    this.controls.setState({auto:s.auto,hasPrevious:this.options.player.hasPrevious(),interaction:this.interaction,aside:this.aside,hidden:this.hidden,suppressed:this.controlsSuppressed,progress:dialogueProgress(s.event?.Uid??0,this.progressEnd)});
+    const suppressed=this.controlsSuppressed||!this.movie.isEndEffect&&!this.movie.uiVisible;
+    this.controls.setState({auto:s.auto,hasPrevious:this.options.player.hasPrevious(),interaction:this.interaction,aside:this.aside,hidden:this.hidden,suppressed,progress:dialogueProgress(s.event?.Uid??0,this.progressEnd)});
     const mind=this.options.player.mind.snapshot();
-    this.mindControls.setState({canEnter:mind.canEnter,isMind:mind.isMind,hidden:this.hidden,suppressed:this.controlsSuppressed||this.blocked});
+    this.mindControls.setState({canEnter:mind.canEnter,isMind:mind.isMind,hidden:this.hidden,suppressed:suppressed||this.blocked||!this.movie.isEndEffect});
     if(this.mindBackground)this.mindBackground.visible=mind.isMind&&!this.hidden;
     if(mind.isMind&&!this.hidden)void this.mindEffects.show();else this.mindEffects.hide();
   }
@@ -246,6 +278,7 @@ export class StoryScene {
     this.mindEffects.resize(this.width,this.height);
     this.transitions.resize(this.width,this.height);
     this.filters.resize(this.width,this.height);
+    this.movieView.position.set(this.width/2,this.height/2);this.movieView.width=this.width;this.movieView.height=this.height;
     this.filters.position.set(this.width/2,this.height/2);
     this.options.app.stage.hitArea=new Rectangle(0,0,screen.width,screen.height);
     this.fitImage(this.background);this.fitImage(this.cg);
@@ -259,6 +292,16 @@ export class StoryScene {
     const s=Math.max(this.width/image.texture.width,this.height/image.texture.height);
     image.scale.set(s);
   }
+  private async playMovieTransition(type:3|4,signal:AbortSignal):Promise<void>{
+    this.movieTransition?.finish();
+    await this.transitions.enter({Transition:type});
+    if(signal.aborted||this.dead)return;
+    await new Promise<void>(resolve=>{
+      const current={finish:()=>{signal.removeEventListener('abort',current.finish);if(this.movieTransition===current)this.movieTransition=undefined;resolve();}};
+      this.movieTransition=current;signal.addEventListener('abort',current.finish,{once:true});
+      if(!this.transitions.isRunning())current.finish();
+    });
+  }
   private async image(sprite:Sprite,key:string,version:number){
     if(!key){sprite.visible=false;return;}
     const solid=parseFilterColor(key);
@@ -269,17 +312,32 @@ export class StoryScene {
     catch(e){this.diagnostics.push(`图像载入失败 ${key}: ${e}`);}
   }
   private async updateCG(event:DialogueEvent,version:number){
-    const key=String(event.CG??'');this.cgKey=key;
+    const key=String(event.CG??''),oldKey=this.cgKey;this.cgKey=key;
+    if(Number(event.CGType)===8){
+      const movie=this.options.manifest.movies?.[key];if(!movie)throw Error('Missing original movie: '+key);
+      void this.movie.start({key,url:preparedAudioURL(assetURL(movie.url)),epoch:this.epoch,sender:Number(event.Sender),discontinuous:this.last?.discontinuous});return;
+    }
+    if(!this.movie.isEndEffect)this.movie.clear();
     const plane=nativeCGPlane(Number(event.CGType))==='background'?this.backgroundCG:this.foregroundCG;
     if(this.cg.parent!==plane){plane.addChild(this.cgBackground,this.cg);if(this.cgSpine)plane.addChild(this.cgSpine);}
     this.cgBackground.visible=Boolean(key)&&![2,6].includes(Number(event.CGType))&&nums(event.CameraType)[0]!==9;
-    if(![3,7].includes(Number(event.CGType))){if(this.cgSpine)this.cgSpine.visible=false;await this.image(this.cg,key,version);return;}
-    this.cg.visible=false;const asset=this.options.manifest.actors[key];if(!asset){this.diagnostics.push(`缺少动画CG ${key}`);return;}
-    if(!this.cgSpine||this.cgSpineKey!==key){
+    const shared=this.options.manifest.sharedCG?.[key];
+    if(!shared&&![3,7].includes(Number(event.CGType))){if(this.cgSpine)this.cgSpine.visible=false;await this.image(this.cg,key,version);return;}
+    this.cg.visible=false;const asset=this.options.manifest.actors[shared?.assetId??key];if(!asset){this.diagnostics.push(`缺少动画CG ${key}`);return;}
+    if(!this.cgSpine||this.cgSpineKey!==asset.id){
       await Assets.load([asset.skeletonUrl,asset.atlasUrl]);if(version!==this.version||this.dead)return;
       this.cgSpine?.destroy({children:true,texture:false,baseTexture:false});
-      this.cgSpine=Spine.from(asset.skeletonUrl,asset.atlasUrl,{autoUpdate:false});this.cgSpine.scale.set(asset.scale??1);this.cgSpine.eventMode='none';this.cgSpineKey=key;
+      this.cgSpine=Spine.from(asset.skeletonUrl,asset.atlasUrl,{autoUpdate:false});this.cgSpine.scale.set(asset.scale??1);this.cgSpine.eventMode='none';this.cgSpineKey=asset.id;
       plane.addChild(this.cgSpine);
+    }
+    if(shared){
+      const cue=sharedCGAnimation(key,shared.senderResources[String(event.Sender)],this.cgSpine.skeleton.data.animations.map(a=>a.name));
+      if(oldKey!==key||this.cgSpine.state.getCurrent(0)?.animation?.name!==cue.loop){
+        this.cgSpine.state.clearTracks();this.cgSpine.skeleton.setToSetupPose();
+        if(cue.enter){this.cgSpine.state.setAnimation(0,cue.enter,false);this.cgSpine.state.addAnimation(0,cue.loop,true,0);}
+        else this.cgSpine.state.setAnimation(0,cue.loop,true);
+      }
+      this.cgSpine.visible=true;this.cgSpine.update(0);return;
     }
     const animation=String(event.CGAnimation||'Idle');
     if(this.cgSpine.skeleton.data.findAnimation(animation)){if(this.cgSpine.state.getCurrent(0)?.animation?.name!==animation)this.cgSpine.state.setAnimation(0,animation,true);}
@@ -287,6 +345,7 @@ export class StoryScene {
     this.cgSpine.visible=true;this.cgSpine.update(0);
   }
   private update(s:StorySnapshot){
+    this.movie.setPaused(s.paused);
     const previous=this.last;
     this.last=s;
     if(s.epoch!==this.epoch){this.epoch=s.epoch;this.pendingEntry=this.enter(s).catch(error=>{this.diagnostics.push(String(error));this.options.onAction('error',error);});}
@@ -306,9 +365,17 @@ export class StoryScene {
     if(this.narrationReplacement){await this.narrationReplacement;if(this.dead||version!==this.version)return;}
     if(s.event.TextType!==4)await this.captureRetiringText(s);if(this.dead||version!==this.version)return;
     this.moves.clear();
+    this.compositeFade.clear();
+    if(s.discontinuous)this.scriptReactions.clear();else this.scriptReactions.complete();
     this.interactionAudio.clear();
     this.interactionEffects.clear();
-    const event=inheritedState(this.options.player.episode,s.event.Uid);
+    const authored=inheritedState(this.options.player.episode,s.event.Uid);
+    const event:DialogueEvent={...authored,BGM:resolveSpecialBGM(authored,this.options.player.episode.events,this.audioLanguage)};
+    const special=await this.specialEvents.enter({epoch:s.epoch,event,text:s.text,audioLanguage:this.audioLanguage,events:this.options.player.episode.events});
+    if(this.dead||version!==this.version)return;
+    if(!special)throw Error('Native special-event context unavailable: '+this.specialEvents.state.reason);
+    if(special.skipLine||special.advanceNext){this.options.player.completeNativeEvent(s.epoch);return;}
+    if(special.text!==undefined&&event.TextIndex)this.options.player.setTexts({...this.options.player.episode.texts,[event.TextIndex]:special.text});
     this.effects.enter(event,s.epoch);
     const previous=this.options.player.episode.events[String(this.previousUid)];
     const clearReentry=Number(event.DialogueEventType)===1||(!s.discontinuous&&previous?.TextType===event.TextType&&(Number(previous.DialogueEventType)===1||Boolean(previous.TextIndex)));
@@ -317,13 +384,14 @@ export class StoryScene {
     if(isSeek)this.reconstructCamera(event.Uid);
     this.filters.enter(event,s.epoch,isSeek);
     this.previousUid=event.Uid;
-    this.audio.enter(event,s.epoch,seconds=>this.options.player.setVoiceDuration(seconds,s.epoch));
+    this.audio.enter({...event,Voice:dialogueVoiceKey(event,this.options.manifest.scriptReactionSpeakers)},s.epoch,seconds=>this.options.player.setVoiceDuration(seconds,s.epoch));
+    this.scriptReactions.enter(event,this.options.manifest.scriptReactionSpeakers??{heroes:{},npcs:[]});
     this.setupCameras(event);
     const bg=strings(event.BG)[0];
     const tasks:Promise<unknown>[]=[];
     if(bg){this.backgroundKey=bg;tasks.push(this.image(this.background,bg,version));}
     tasks.push(this.updateCG(event,version),this.mindEffects.ready);
-    tasks.push(this.applyActors(s),this.effects.ready,this.filters.ready,this.transitions.enter(event));this.layoutText(s);
+    tasks.push(this.applyActors(s),this.effects.ready,this.filters.ready);if(Number(event.CGType)!==8)tasks.push(this.transitions.enter(event));this.layoutText(s);
     if(event.TextType===5)tasks.push(this.setTitleNumber());
     await Promise.all(tasks);
     if(this.dead||version!==this.version)return;
@@ -336,12 +404,17 @@ export class StoryScene {
     const poses:(ActorPose|null)[]=frame.Characters.map((id,slot)=>{
       if(!id)return null;
       const outfit=this.options.costumes?.selected(id);
-      const meta=this.options.manifest.characters[String(id)];const asset=outfit?.actor??(meta&&this.options.manifest.actors[meta.assetId]);
-      if(!asset){if(id!==20003)this.diagnostics.push(`缺少角色 ${id}`);return null;}
+      const asset=outfit?.actor??resolveFrameActor(this.options.manifest,frame,slot);
+      if(!asset)return null;
       const t=characterTransform(slot,id,{x:nums(frame.PosX)[slot],y:nums(frame.PosY)[slot],scale:nums(frame.Scale)[slot],flip:bools(frame.Flips)[slot]});
-      const skin=sourceSpineSkin(frame,slot);
+      const type=nums(frame.CharacterTypes)[slot]??0,variant=actorVariantKey(type,id,strings(frame.SkinKeys)[slot]??'Normal');
+      const skin=strings(frame.Skins)[slot]||this.options.manifest.actorSkinDefaults?.[variant]||sourceSpineSkin(frame,slot);
+      const skinUid=outfit?.uid??this.options.manifest.actorSkinUids?.[variant];
       return {slot,asset,x:t.x,y:-t.y,scale:t.scaleY,flip:t.scaleX<0,alpha:1,
         animation:strings(frame.Motions)[slot]||'Idle_1',loop:true,skin:outfit?.spineSkin??skin,
+        nativeMotion:{requested:strings(frame.Motions)[slot]??undefined,characterType:type},
+        blendingRows:skinUid===undefined?undefined:this.options.manifest.animationBlending?.[skinUid]??[],
+        nativeSkinDefault:!outfit&&this.options.manifest.actorVariants?([0,2,4,5].includes(type)?'Normal':'Shadow_Off'):undefined,
         tint:[2,3,5,7].includes(nums(frame.CharacterTypes)[slot])?0x000000:0xffffff,
         gestures:bools(frame.Interactables)[slot]?['pinch','pat','tickle','smash']:[]};
     });
@@ -559,19 +632,21 @@ export class StoryScene {
   private tickBubble(){const motion=this.bubbleMotion;if(!motion)return;const p=bubbleOffset(motion.kind,this.elapsed,motion.seed);motion.node.position.set(motion.x+p.x,motion.y+p.y);motion.node.alpha=this.last?.presentation?1:p.alpha;}
   tick(dt:number){
     if(!this.ready)return;
-    this.tickCamera(dt);this.interactionAudio.tick();this.actors.tick(dt);this.interactionEffects.tick(dt);this.costumeEffects.tick(dt);this.audio.tick(dt);
+    this.tickCamera(dt);this.interactionAudio.tick();this.actors.tick(dt);this.interactionEffects.tick(dt);this.costumeEffects.tick(dt);this.audio.tick(dt);this.scriptReactions.tick(dt);this.movie.tick(dt);
     this.tickBubble();
     this.moves.tick(dt);
     this.effects.tick(dt);
     this.filters.tick(dt);if(this.cgSpine?.visible)this.cgSpine.update(dt);
     this.transitions.tick(dt);
+    if(this.movieTransition&&!this.transitions.isRunning())this.movieTransition.finish();
     if(!this.moves.isRunning()&&!this.cameraTimeline.isRunning()&&!this.transitions.isRunning())this.options.player.completeVisual(this.epoch);
     for(const view of this.views.values())if(view.visible)view.tick(dt);
     this.mindControls.tick(dt);
+    this.options.player.setEffectsComplete(this.movie.isEndEffect&&this.specialEvents.isEndEffect&&this.scriptReactions.isEndEffect({auto:this.options.player.snapshot().auto,forceAuto:Number(this.last?.event?.ForceAuto??0)}),this.epoch);
     this.options.player.tick(dt);
     this.tickPresentation(this.options.player.snapshot());
   }
   getDiagnostics(){return {ready:this.ready,event:this.last?.event?.Uid,camera:this.camera,cameraDiagnostics:this.cameraTimeline.getDiagnostics(),bodyPath:this.currentBodyPath,scene:this.diagnostics,actors:this.actors.getDiagnostics(),moves:this.moves.getDiagnostics(),effects:this.effects.getDiagnostics(),interactionEffects:this.interactionEffects.getDiagnostics(),costumeEffects:this.costumeEffects.getDiagnostics(),filters:this.filters.getDiagnostics(),transitions:this.transitions.getDiagnostics(),audio:this.audio.diagnostics,ui:[...this.views.values()].flatMap(v=>v.getDiagnostics()),controls:this.controls.getDiagnostics(),mind:{state:this.options.player.mind.snapshot(),diagnostics:this.mindControls.getDiagnostics()}};}
   whenReady(){return this.pendingEntry;}
-  destroy(){this.clearRetiredNarration();this.dead=true;this.version++;this.moves.clear();this.interactionAudio.clear();this.interactionEffects.destroy();this.costumeEffects.destroy();this.effects.destroy({children:true});this.unsubscribe?.();this.audio.stop();this.options.app.stage.off('pointertap',this.advance);this.body.removeFromParent();this.body.destroy();this.actors.destroy({children:true});this.controls.destroy({children:true});for(const view of this.views.values())view.destroy({children:true});this.root.destroy({children:true});}
+  destroy(){this.scriptReactions.clear();this.specialEvents.clear();this.movie.clear();this.movieTransition?.finish();this.compositeFade.clear();this.clearRetiredNarration();this.dead=true;this.version++;this.moves.clear();this.interactionAudio.clear();this.interactionEffects.destroy();this.costumeEffects.destroy();this.effects.destroy({children:true});this.unsubscribe?.();this.audio.stop();this.options.app.stage.off('pointertap',this.advance);this.body.removeFromParent();this.body.destroy();this.actors.destroy({children:true});this.controls.destroy({children:true});for(const view of this.views.values())view.destroy({children:true});this.root.destroy({children:true});}
 }

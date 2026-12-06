@@ -1,3 +1,4 @@
+import { scalarShake, vectorShake, unityRound } from "./native-shake.ts";
 export interface MoveRow {
   Key: string;
   MoveType: number;
@@ -32,6 +33,9 @@ export interface MoveActors {
   getActorView(slot: number): MoveTarget | undefined;
   getActorColor?(slot: number): MoveColor | undefined;
   playAnimation(slot: number, name: string, loop?: boolean): unknown;
+  /** A single captured composite shared by FadeNew rows; its source graphics stay opaque. */
+  acquireRenderTextureFade?(slot: number, initialAlpha?: number): { alpha: number } | undefined;
+  releaseRenderTextureFade?(slot: number, finalAlpha?: number): void;
 }
 export interface MoveColor {
   r: number;
@@ -44,6 +48,7 @@ export interface MoveOptions {
   actors: MoveActors;
   onEvent?: (event: { slot: number; key: string; event: string }) => void;
   opacityDivisor?: number;
+  random?: () => number;
   coordinateSpace?: "pixi" | "unity";
 }
 export class MoveTimeline {
@@ -100,7 +105,7 @@ export class MoveTimeline {
           : 1;
       for (const row of rows) {
         if (
-          ![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 15, 16, 17, 18].includes(
+          ![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19].includes(
             row.MoveType,
           )
         ) {
@@ -122,21 +127,10 @@ export class MoveTimeline {
           this.report("invalid-move-timing", { slot, key: channel.key });
           continue;
         }
-        if (row.MoveRepeatType)
-          this.report("unverified-move-repeat-type", {
-            slot,
-            key: channel.key,
-            value: row.MoveRepeatType,
-          });
-        if ((row.LoopCount ?? 0) !== 0)
-          this.report("unsupported-row-loop", { slot, key: channel.key });
-        if (row.Event)
-          this.report("move-event-timing-assumption", {
-            slot,
-            key: channel.key,
-            event: row.Event,
-          });
-        if (row.EaseType > 30 || row.EaseType < -1)
+        // Native InsertCharacterMoveTween ignores legacy row loops, IsRelative,
+        // flip flags and Event. PlayMove uses first-row MoveRepeatType as the
+        // containing channel's loop kind (RVA 0x7996b04), only when channel.loop.
+        if (row.EaseType > 34 || row.EaseType < -1)
           this.report("unsupported-move-ease", {
             slot,
             key: channel.key,
@@ -170,17 +164,25 @@ export class MoveTimeline {
         period,
         next: period,
         loop: !!channel.loop && period > 0,
+        yoyo: customRows ? customRows[0]?.MoveRepeatType === 1 : BUILTIN_YOYO.has(channel.key),
+        reverse: false,
+        reverseOrigin: 0,
+        incremental: !!customRows && customRows[0]?.MoveRepeatType === 2,
+        increment: 0,
+        legacyCompletion: jobs.filter(j => j.row.MoveType === 14).at(-1),
+        completed: false,
       };
       if (channel.loop && period === 0)
         this.report("zero-length-move-loop", { slot, key: channel.key });
-      if (group.loop)
-        this.report("channel-loop-restart-assumption", {
-          slot,
-          key: channel.key,
-        });
+      // GetLoopType selects Yoyo for most builtins. Custom RepeatType 0/1/2
+      // selects Restart/Yoyo/Incremental; legacy LoopType/LoopCount are unused.
       timeline.groups.push(group);
       timeline.jobs.push(...jobs);
     });
+    const lastFade = timeline.jobs.filter(j => j.row.MoveType === 19)
+      .sort((a,b) => a.start+a.duration-b.start-b.duration).at(-1);
+    if (lastFade && !lastFade.channel.loop && lastFade.values[0] >= 100)
+      lastFade.releaseFade = true;
     timeline.jobs.sort((a, b) => a.start - b.start || a.group - b.group);
     this.timelines.set(slot, timeline);
     this.advance(slot, timeline, 0);
@@ -197,7 +199,7 @@ export class MoveTimeline {
       ry: 0,
     };
     for (const job of t.jobs)
-      if (job.group === group && job.started) Object.assign(out, job.delta);
+      if (job.group === group && job.started && job.active !== false) Object.assign(out, job.delta);
     return out;
   }
   private compose(t: Timeline) {
@@ -220,22 +222,50 @@ export class MoveTimeline {
   private sample(t: Timeline, time: number) {
     for (const job of t.jobs) {
       if (!job.started) continue;
+      const group = t.groups.find(g => g.id === job.group)!;
+      const sampleTime = group.reverse ? 2 * group.reverseOrigin - time : time;
+      job.active = sampleTime >= job.start - 1e-9;
+      if (!job.active) continue;
       const progress =
         job.duration === 0
           ? 1
-          : time >= job.start + job.duration - 1e-9
+          : sampleTime >= job.start + job.duration - 1e-9
             ? 1
-            : Math.min(1, Math.max(0, (time - job.start) / job.duration));
+            : Math.min(1, Math.max(0, (sampleTime - job.start) / job.duration));
       const p = ease(job.row.EaseType, progress);
-      if (job.color && !job.done) {
+      // Float/Vector3/Color plugins add original change * completed parent loops
+      // for LoopType.Incremental (RVAs 0x87726fc, 0x8772fd4, 0x876bf20).
+      const increment = job.duration > 0 ? group.increment : 0;
+      if (job.shake) {
+        const count = job.shake.length, step = Math.min(count - 1, Math.floor(progress * count));
+        const from = step ? job.shake[step-1] : {x:0,y:0,z:0}, to = job.shake[step];
+        const leg = ease(job.row.EaseType, progress === 1 ? 1 : progress * count - step);
+        const x = from.x + (to.x-from.x)*leg, y = from.y+(to.y-from.y)*leg, z = from.z+(to.z-from.z)*leg;
+        const sign = this.options.coordinateSpace === "unity" ? 1 : -1;
+        if(job.row.MoveType === 10) {
+          job.delta.x = unityRound((job.from?.x ?? 0) + x);
+          job.delta.y = unityRound((job.from?.y ?? 0) + sign*y);
+        } else if (job.row.MoveType === 11) {
+          job.delta.sx = (job.from?.sx ?? 1) + x;
+          job.delta.sy = (job.from?.sy ?? 1) + y;
+        } else {
+          job.delta.rx = (job.from?.rx ?? 0) + x*Math.PI/180;
+          job.delta.ry = (job.from?.ry ?? 0) + y*Math.PI/180;
+          job.delta.rotation = (job.from?.rotation ?? 0) + sign*z*Math.PI/180;
+        }
+      }
+      if (job.fade && (!job.done || group.reverse)) {
+        job.fade.target.alpha = job.fade.from + (job.fade.to - job.fade.from) * (p + increment);
+      }
+      if (job.color && (!job.done || group.reverse)) {
         const color = job.color;
         color.target[color.key] =
-          progress === 1 ? color.to : color.from + (color.to - color.from) * p;
+          color.from + (color.to - color.from) * (p + increment);
       }
       for (const [key, value] of Object.entries(job.change ?? {})) {
         const k = key as Property;
         const from = job.from?.[k] ?? 0;
-        job.delta[k] = from + (value! - from) * p;
+        job.delta[k] = from + (value! - from) * (p + increment);
         if ((job.row as BuiltinRow).roundPosition && (k === "x" || k === "y"))
           job.delta[k] = Math.round(job.delta[k]!);
       }
@@ -245,9 +275,33 @@ export class MoveTimeline {
   private begin(slot: number, t: Timeline, job: Job) {
     const now = this.track(t, job.group);
     job.started = true;
+    // DOTween owns each tween's startup values and shake path for its lifetime;
+    // restarting the parent sequence rewinds those values, not a new tween.
+    if (job.initialized && job.row.MoveType !== 18) return;
+    job.initialized = true;
     const r = job.row,
       v = job.values,
       flip = 1;
+    if (r.MoveType >= 10 && r.MoveType <= 12) {
+      const vector = (r as BuiltinRow).shakeStrength;
+      const random = this.options.random ?? Math.random;
+      job.shake = vector
+        ? vectorShake(job.duration, vector, random, (r as BuiltinRow).shakeVibrato)
+        : scalarShake(job.duration, v[0] ?? 0, r.MoveType === 10, random);
+      job.from = now;
+      return;
+    }
+    if (r.MoveType === 14 || r.MoveType === 19) {
+      const alpha = Math.max(0, Math.min(1, (v[0] ?? 0) / 100));
+      const target = this.options.actors.acquireRenderTextureFade?.(slot, r.MoveType === 14 ? 1-alpha : undefined);
+      if (target) {
+        job.fade = { target, from: target.alpha, to: alpha };
+        t.base.alpha = 1;
+
+      }
+      else { this.report("missing-render-texture-fade", { slot, key: r.Key }); job.done = true; }
+      return;
+    }
     if (r.MoveType >= 15 && r.MoveType <= 17) {
       const target = this.options.actors.getActorColor?.(slot);
       const key = (["r", "g", "b"] as const)[r.MoveType - 15];
@@ -303,11 +357,38 @@ export class MoveTimeline {
     job.change = change;
     job.from = now;
   }
+  private finish(slot: number, t: Timeline, time: number) {
+    for (const job of t.jobs) {
+      if (job.started && !job.done && time >= job.start + job.duration - 1e-9) {
+        job.done = true;
+        if (job.fade && job.releaseFade) {
+          t.base.alpha = 1;
+          this.options.actors.releaseRenderTextureFade?.(slot);
+          if (this.timelines.get(slot) !== t) return;
+          write(t.node, this.compose(t));
+        }
+      }
+    }
+    for (const group of t.groups) {
+      if (!group.loop && !group.completed && group.templates.every(j => j.started) && time >= group.period - 1e-9) {
+        group.completed = true;
+        // Legacy OnComplete is registered on the containing sequence; a later
+        // legacy row replaces its delegate, and an infinite sequence never calls it.
+        const fade = group.legacyCompletion?.fade;
+        if (fade) {
+          t.base.alpha = fade.to;
+          this.options.actors.releaseRenderTextureFade?.(slot, fade.to);
+          if (this.timelines.get(slot) !== t) return;
+          write(t.node, this.compose(t));
+        }
+      }
+    }
+  }
   private advance(slot: number, t: Timeline, target: number) {
     let iterations = 0;
     while (true) {
       const starts = t.jobs
-        .filter((j) => !j.started && j.start <= target + 1e-9)
+        .filter((j) => !j.started && !t.groups.find(g => g.id === j.group)?.reverse && j.start <= target + 1e-9)
         .map((j) => j.start);
       const loops = t.groups
         .filter((g) => g.loop && g.next <= target + 1e-9)
@@ -320,9 +401,19 @@ export class MoveTimeline {
         return;
       }
       this.sample(t, boundary);
+      this.finish(slot, t, boundary);
+      if (this.timelines.get(slot) !== t) return;
       for (const group of t.groups.filter(
         (g) => g.loop && Math.abs(g.next - boundary) < 1e-9,
       )) {
+        if (group.yoyo && !group.reverse) {
+          group.reverse = true;
+          group.reverseOrigin = boundary;
+          group.next += group.period;
+          continue;
+        }
+        group.reverse = false;
+        if (group.incremental) group.increment++;
         const offset = group.next;
         t.jobs = t.jobs.filter((j) => j.group !== group.id);
         t.jobs.push(
@@ -330,11 +421,10 @@ export class MoveTimeline {
             ...j,
             start: j.start + offset,
             started: false,
+            active: true,
             done: false,
             delta: {},
-            change: undefined,
-            from: undefined,
-            color: undefined,
+
           })),
         );
         group.next += group.period;
@@ -343,32 +433,19 @@ export class MoveTimeline {
         (j) => !j.started && j.start <= boundary + 1e-9,
       )) {
         this.begin(slot, t, job);
+        if (this.timelines.get(slot) !== t) return;
         this.sample(t, boundary);
         if (this.timelines.get(slot) !== t) return;
       }
     }
     this.sample(t, target);
     t.clock = target;
-    for (const job of t.jobs) {
-      if (
-        job.started &&
-        !job.done &&
-        target >= job.start + job.duration - 1e-9
-      ) {
-        job.done = true;
-        if (job.row.Event)
-          this.options.onEvent?.({
-            slot,
-            key: job.row.Key,
-            event: job.row.Event,
-          });
-        if (this.timelines.get(slot) !== t) return;
-      }
-    }
+    this.finish(slot, t, target);
   }
   tick(dtSeconds: number): void {
     if (!Number.isFinite(dtSeconds) || dtSeconds < 0) return;
-    for (const [slot, t] of this.timelines) {
+    for (const [slot, t] of [...this.timelines]) {
+      if (this.timelines.get(slot) !== t) continue;
       if (this.options.actors.getActorView(slot) !== t.node) {
         this.clear(slot);
         continue;
@@ -401,10 +478,15 @@ type Job = {
   duration: number;
   values: number[];
   started: boolean;
+  active?: boolean;
+  initialized?: boolean;
   done: boolean;
   delta: Partial<Values>;
   change?: Partial<Values>;
   from?: Partial<Values>;
+  shake?: ReturnType<typeof scalarShake>;
+  fade?: { target: { alpha: number }; from: number; to: number };
+  releaseFade?: boolean;
   color?: { target: MoveColor; key: "r" | "g" | "b"; from: number; to: number };
 };
 type Group = {
@@ -413,6 +495,13 @@ type Group = {
   period: number;
   next: number;
   loop: boolean;
+  yoyo: boolean;
+  reverse: boolean;
+  reverseOrigin: number;
+  incremental: boolean;
+  increment: number;
+  legacyCompletion?: Job;
+  completed: boolean;
 };
 type Timeline = {
   node: MoveTarget;
@@ -442,6 +531,12 @@ const write = (n: MoveTarget, v: Values) => {
 export function ease(type: number, t: number): number {
   if (t <= 0) return 0;
   if (t >= 1) return 1;
+  // SetEase<T>(Ease) truncates default 1.70158 overshoot to 1 for Flash
+  // (RVA 0x8a31c3c); a single flash has these four ordinary curves.
+  if (type === 31) return t;
+  if (type === 32) return t*t;
+  if (type === 33) return 1-(1-t)*(1-t);
+  if (type === 34) return t < .5 ? 2*t*t : 1-2*(1-t)*(1-t);
   if (type === -1) return 1 - (1 - t) ** 2;
   if (type === 1) return 1 - Math.cos((t * Math.PI) / 2);
   if (type === 2) return Math.sin((t * Math.PI) / 2);
@@ -503,7 +598,19 @@ export function ease(type: number, t: number): number {
   return t;
 }
 
-type BuiltinRow = MoveRow & { roundPosition?: boolean };
+type BuiltinRow = MoveRow & {
+  roundPosition?: boolean;
+  shakeStrength?: {x:number;y:number;z:number};
+  shakeVibrato?: number;
+};
+// DialogueClientExtensions.GetLoopType table RVA 0x2aa62b4 (values4..43).
+const BUILTIN_YOYO = new Set([
+  "Find", "Approach", "BackStep", "Appear", "Disappear", "Flip", "PopUp", "Popup",
+  "Grow", "Decrease", "Faint", "BounceInLeft", "BounceOutLeft", "MoveInTop",
+  "MoveInBottom", "MoveInLeft", "MoveOutLeft", "CrossLtoR", "AppearWithRenderTexture",
+  "DisappearWithRenderTexture", "CrossBtoT", "FallDown", "MoveOutTop", "MoveOutBottom",
+  "TongTong", "AppearNew", "DisappearNew", ...Array.from({length:7},(_,i)=>`MoveTo${i+1}`),
+]);
 const SLOT_X = [-764, -382, 0, 382, 764, 1361.25, -1361.25];
 function builtin(
   channel: MoveChannel,
@@ -559,6 +666,40 @@ function builtin(
   else if (key === "PopUp" || key === "Popup") {
     make(9, [0, 0], 0, 0);
     make(9, [1, 1], d(0.8), 0, 26);
+  } else if (key === "Grow" || key === "Decrease") {
+    const small = 0.6666659712791443;
+    const grow = key === "Grow";
+    make(9, grow ? [small, small] : [1, 1], 0, 0);
+    make(9, grow ? [1, 1] : [small, small], d(3), 0);
+  } else if (key === "BounceInLeft" || key === "BounceOutLeft") {
+    const entering = key === "BounceInLeft", duration = d(1);
+    const side = (channel.flip ? 3000 : -3000) - bx;
+    if (entering) {
+      make(1, [side], 0, 0);
+      make(6, [channel.flip ? -30 : 30], 0, 0);
+    }
+    make(1, [entering ? 0 : side], duration, 0);
+    make(6, [entering ? 0 : channel.flip ? 30 : -30], entering ? duration : duration / 2, 0, entering ? 26 : 25);
+  } else if (key === "CrossLtoR") {
+    const direction = channel.flip ? -1 : 1;
+    make(1, [-3000 * direction - bx], 0, 0);
+    make(1, [3000 * direction - bx], d(1.5), 0);
+  } else if (key === "BouncyMove") {
+    const leg = d(1) / 4;
+    for (let i = 0; i < 4; i++) {
+      make(1, [[20, 0, -20, 0][i]], leg, i * leg);
+      make(2, [i % 2 === 0 ? -20 : 0], leg, i * leg, 4);
+    }
+  } else if (key === "Faint") {
+    // Native uses MoveTime/2.5, but Append/Join/Interval total 3.5 factors.
+    const f = d(2.5) / 2.5, direction = channel.flip ? 1 : -1;
+    make(1, [30 * direction], .75 * f, 0);
+    for (const start of [0, 1.5 * f])
+      for (let i = 0; i < 10; i++)
+        make(2, [i % 2 === 0 ? 10 : 0], .1 * f, start + i * .1 * f);
+    make(7, [-1], .5 * f, 1 * f);
+    make(1, [0], .75 * f, 1.5 * f);
+    make(6, [180], .5 * f, 3 * f);
   } else if (key === "Bounce1") {
     const h = d(1) / 2;
     make(8, [1.2], h, 0);
@@ -572,6 +713,8 @@ function builtin(
     const h = key === "Flip" ? d(0.5) : d(1) / 2;
     make(7, [-1], h, 0);
     if (key === "Roll") make(7, [1], h, h);
+  } else if (key === "AppearWithRenderTexture" || key === "DisappearWithRenderTexture") {
+    make(14, [key === "AppearWithRenderTexture" ? 100 : 0], d(1), 0);
   } else if (key === "Appear" || key === "Disappear") {
     const appear = key === "Appear";
     make(13, [appear ? 0 : 100], 0, 0);
@@ -639,52 +782,16 @@ function builtin(
     ["ShakeLow", "ShakeMiddle", "ShakeHigh"].includes(key)
   ) {
     const crazy = key === "CrazyBounce",
-      duration = d(crazy ? 1 : key === "ShakeHigh" ? 0.5 : 0.3);
-    const strength =
-      key === "ShakeHigh" ? 100 : key === "ShakeMiddle" ? 50 : 10;
-    const count = crazy ? 8 : 15;
-    let seed = 2166136261 ^ index;
-    for (const c of key) seed = Math.imul(seed ^ c.charCodeAt(0), 16777619);
-    const random = () => {
-      seed ^= seed << 13;
-      seed ^= seed >>> 17;
-      seed ^= seed << 5;
-      return (seed >>> 0) / 4294967296;
-    };
-    // Reproducible sampled path. Source strength/vibrato/randomness are known;
-    // Unity RNG and DOTween waypoint construction are intentionally not claimed.
-    for (let i = 1; i <= count; i++) {
-      const end = i === count,
-        leg = duration / count,
-        start = (i - 1) * leg;
-      const angle = i * Math.PI + (random() - 0.5) * Math.PI;
-      const x = end ? 0 : crazy ? 0 : Math.cos(angle) * strength;
-      const y = end
-        ? 0
-        : crazy
-          ? (random() * 2 - 1) * 80
-          : Math.sin(angle) * strength;
-      make(3, [x, y], leg, start, 0).roundPosition = true;
-      if (crazy) {
-        make(
-          9,
-          end
-            ? [1, 1]
-            : [1 + (random() * 2 - 1) * 0.2, 1 + (random() * 2 - 1) * 0.2],
-          leg,
-          start,
-          0,
-        );
-        make(6, [end ? 0 : (random() * 2 - 1) * 30], leg, start, 0);
+      duration = d(crazy ? 1 : key === "ShakeHigh" ? .5 : .3);
+    if (crazy) {
+      for (const [type,strength] of [
+        [10,{x:0,y:80,z:0}], [11,{x:.2,y:.2,z:0}], [12,{x:0,y:0,z:30}],
+      ] as const) {
+        const row = make(type,[0],duration,0);
+        row.shakeStrength = strength;
+        row.shakeVibrato = 8;
       }
-    }
-    report("seeded-shake-approximation", {
-      key,
-      strength: crazy ? [0, 80] : strength,
-      vibrato: count,
-      randomness: 90,
-      fadeOut: false,
-    });
+    } else make(10,[key === "ShakeHigh" ? 100 : key === "ShakeMiddle" ? 50 : 10],duration,0);
   } else return undefined;
   // CN 1.7's shipped DOTweenSettings and native static initializer both use OutQuad (6).
   return rows;

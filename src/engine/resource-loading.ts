@@ -1,6 +1,8 @@
 import {assetURL,isResourceURL} from './asset-mount.ts';
 import type {GameManifest} from '../types.ts';
 import type {InteractionData} from './interactions.ts';
+import {resolveScriptReaction} from './script-reactions.ts';
+import {dialogueVoiceKey} from './dialogue-voice.ts';
 import {textLanguages,voiceLanguages,type VoiceLanguage} from './languages.ts';
 
 const mediaPath=(s:string)=>isResourceURL(s)||/^\/(?:[^/]+\.(?:png|skel|atlas|json|wav|mp3|ogg))$/.test(s);
@@ -20,10 +22,14 @@ export function collectEpisodeResources({episode,manifest:m,voice,common,interac
  const heroes=new Set<number>(),voiceKeys=new Set<string>(),keys=new Set<string>();
  const strings=(value:unknown)=>{if(typeof value==='string')keys.add(value);else if(Array.isArray(value))value.forEach(strings);else if(value&&typeof value==='object')Object.values(value).forEach(strings);};
  for(const frame of Object.values(episode.characters))for(const uid of frame.Characters??[])if(Number(uid))heroes.add(Number(uid));
+ add(m.actorVariants?Object.values(m.actorVariants).map(id=>m.actors[id]):undefined);
+ add(m.sharedCG?Object.values(m.sharedCG).map(binding=>m.actors[binding.assetId]):undefined);
  for(const event of Object.values(episode.events)){
-  if(event.Voice)voiceKeys.add(String(event.Voice));strings({...event,Voice:undefined});
-  for(const name of event.Filter??[])if(['Spotlight_1','Cartoon_Focus_Filter_1','Cartoon_Focus_Filter_2'].includes(name))add('/data/filters/'+name+'.runtime.json');
-  if((event.EffectUid??[]).some((x:unknown)=>Number(x)>0))add('/data/effects/Cartoon_Boom_1.runtime.json');
+  const dialogue=dialogueVoiceKey(event,m.scriptReactionSpeakers);if(dialogue)voiceKeys.add(dialogue);strings({...event,Voice:undefined});
+  if(Number(event.CGType)===8&&typeof event.CG==='string')add(m.movies?.[event.CG]);
+  for(const name of event.Filter??[])if(m.filterResources?.[name])add(m.filterResources[name]);else if(['Spotlight_1','Cartoon_Focus_Filter_1','Cartoon_Focus_Filter_2'].includes(name))add('/data/filters/'+name+'.runtime.json');
+  if((event.EffectUid??[]).some((x:unknown)=>Number(x)>0)){add('/data/effects/Cartoon_Boom_1.runtime.json');add(m.effectResources);}
+  if(m.scriptReactionSpeakers){const reaction=resolveScriptReaction(event,m.scriptReactionSpeakers);if(reaction)voiceKeys.add(reaction.key);}
   if((event.Emoticon??event.EmoticonUid??[]).some((x:unknown)=>Number(x)>0))add(m.actors.emoticon);
   for(const uid of event.EmoticonUid??[]){const animation=emoticonTable?.[String(uid)]?.EmoticonType;if(animation)keys.add('SFX_Emoticon_'+animation.split('_')[0]);}
   if(Number(event.Transition)>=19&&Number(event.Transition)<=22)add(m.actors[Number(event.Transition)<=20?'eyeblink_1':'eyeblink_2']);

@@ -93,6 +93,7 @@ export class StoryPlayer {
   private recorded=new Set<number>();
   private listeners=new Set<(s:StorySnapshot)=>void>();
   private visualComplete=false;
+  private effectsComplete=true;
   private voiceDuration=0;
   private voiceReplayVersion=0;
   private presentation?:TextPresentation;
@@ -115,7 +116,7 @@ export class StoryPlayer {
     this.discontinuous=discontinuous;
     this.presentation=undefined;
     if(discontinuous)this.retiringPresentation=undefined;
-    this.epoch++;this.voiceReplayVersion++;this.automatic.clear();this.elapsed=0;this.revealed=0;this.visualComplete=false;this.voiceDuration=0;
+    this.epoch++;this.voiceReplayVersion++;this.automatic.clear();this.elapsed=0;this.revealed=0;this.visualComplete=false;this.effectsComplete=true;this.voiceDuration=0;
     this.event=this.episode.events[String(uid)]??null;
     this.mind.setCurrent(this.event,{reset:discontinuous});
     if(!this.event){this.phase='ended';this.text='';this.plain='';this.letters=[];this.emit();return;}
@@ -165,6 +166,12 @@ export class StoryPlayer {
     return (seconds:number)=>{if(this.isCurrent(epoch)&&version===this.voiceReplayVersion&&Number.isFinite(seconds))this.voiceDuration=this.elapsed+Math.max(0,seconds);};
   }
   completeVisual(epoch:number){if(this.isCurrent(epoch))this.visualComplete=true;}
+  setEffectsComplete(complete:boolean,epoch:number){if(this.isCurrent(epoch))this.effectsComplete=complete;}
+  completeNativeEvent(epoch:number,record=false){
+    if(!this.isCurrent(epoch)||!this.event||this.phase==='ended'||this.phase==='choice')return;
+    if(!record)this.recorded.add(this.event.Uid);
+    this.finishEvent();
+  }
   completeText(){
     if(this.presentation?.kind==='title'||this.presentation?.kind==='info')return;
     const intro=this.presentation?.state.phase==='intro';
@@ -254,7 +261,7 @@ export class StoryPlayer {
     const empty=!this.plain;
     const delay=force===5||empty&&Number(this.event.Transition??0)>0?0:
       Math.max(Number(this.event.AutoDelay??0),title?2.5:empty?.04:this.autoDelay);
-    const canArm=this.phase==='waiting'&&this.visualComplete&&this.elapsed>=this.voiceDuration&&(this.auto||force>0||empty||title);
+    const canArm=this.phase==='waiting'&&this.visualComplete&&this.effectsComplete&&this.elapsed>=this.voiceDuration&&(this.auto||force>0||empty||title);
     this.advanceAutomatically(dt,waitingSeconds,canArm,delay);
   }
   private advanceAutomatically(dt:number,readySeconds:number,canArm:boolean,delay:number,title=false):boolean {
@@ -270,7 +277,7 @@ export class StoryPlayer {
     const presentation=this.presentation!,event=this.event!;
     const step=presentation.tick(dt);
     if(presentation.kind==='title'||presentation.kind==='info'){
-      const canArm=presentation.isComplete&&this.visualComplete&&this.elapsed>=this.voiceDuration;
+      const canArm=presentation.isComplete&&this.visualComplete&&this.effectsComplete&&this.elapsed>=this.voiceDuration;
       if(this.advanceAutomatically(dt,step.finishedSeconds,canArm,Math.max(0,Number(event.AutoDelay)||0),true))return;
       this.emit();return;
     }
@@ -284,7 +291,7 @@ export class StoryPlayer {
     if(presentation.state.phase==='body'&&this.phase==='waiting'){
       const force=Number(event.ForceAuto??0),empty=!this.plain;
       const delay=force===5?0:Math.max(Number(event.AutoDelay)||0,empty?.04:this.autoDelay);
-      const canArm=this.visualComplete&&this.elapsed>=this.voiceDuration&&(this.auto||force>0||empty);
+      const canArm=this.visualComplete&&this.effectsComplete&&this.elapsed>=this.voiceDuration&&(this.auto||force>0||empty);
       if(this.advanceAutomatically(dt,waitingSeconds,canArm,delay))return;
     }
     this.emit();

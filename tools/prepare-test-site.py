@@ -4,6 +4,10 @@ Inputs are the version-matched research exports and an existing prepared UI pack
 The resulting candidates are NOT published until verify-test-site.mjs admits them.
 """
 from story_listing import classify_story
+from recovered_sources import RecoveredSources
+from prepare_script_reactions import build_script_reaction_speakers, script_reaction_path, select_script_reaction_asset
+from prepare_movie import identify_movie
+from prepare_audio_identity import native_dialogue_voice_path, select_audio_identity, load_audio_bundle_metadata
 from pathlib import Path
 from urllib.parse import unquote
 from functools import lru_cache
@@ -47,6 +51,14 @@ class Builder:
         self.locales = {v: read(self.prepared / f'data/locales/{v}.json') for v in ['zh-CN', 'zh-TW', 'en', 'ja']}
         self.heroes, self.npcs = [read(self.cn / f'tables/{n}.json.gz') for n in ['HeroInfo', 'NPCInfo']]
         self.skins = read(self.cn / 'normalized/AllSkinInfo.json.gz')
+        self.blending = read(self.cn / 'tables/SpineAnimationBlending.json.gz')
+        recovery = getattr(args, 'source_recovery', None)
+        self.recovered = RecoveredSources(self.root, recovery) if recovery else None
+        self.supplement = read(Path(recovery).parent/'source-supplement.json') if recovery and (Path(recovery).parent/'source-supplement.json').exists() else {}
+        self.reaction_speakers = build_script_reaction_speakers(self.heroes, self.npcs)
+        self.reaction_rows = collections.defaultdict(list)
+        self.audio_identities = {}
+        self.runtime_root = Path(args.runtime_resources).resolve() if getattr(args, 'runtime_resources', None) else None
         self.assets, self.requirements, self.rejected, self.entries = {}, {}, [], []
         self.native = {}
         self.rows = collections.defaultdict(list)
@@ -58,6 +70,8 @@ class Builder:
         print('Indexing exported resource identities...', flush=True)
         for row in db.execute("select object_key,source,type,name,outputs,containers from resources where type in ('AudioClip','Sprite','Texture2D','MonoBehaviour')"):
             r = dict(row)
+            if r['type'] == 'AudioClip':
+                self.reaction_rows[r['name'].lower()].append(r)
             if r['type'] == 'Sprite' and '/rawsprites/dialogue/herohead/' in r['source']:
                 self.heads[r['name'].lower()].append(r)
             if r['object_key'] in needed_keys:
@@ -95,6 +109,12 @@ class Builder:
 
     @lru_cache(None)
     def media(self, kind, name):
+        supplemental = self.supplement.get('resources', {}).get('audio', {}).get(name)
+        if supplemental and kind in ['BGM','SFX']:
+            path = self.root/Path(self.supplement.get('preparedRoot', Path('reports/main_story_recovery/s1/prepared')))/supplemental['url'].lstrip('/')
+            if hashlib.sha256(path.read_bytes()).hexdigest() != supplemental['sha256']:
+                raise ValueError('Supplemental audio identity differs: '+name)
+            return self.pool(path)
         roots = self.resolutions.get((kind, name), [])
         rows = [r for r in self.rows[name.lower()] if r['source'].removeprefix('source/device/AssetBundles/Android/').lower() in roots]
         if kind in ['BG', 'CG']:
@@ -104,12 +124,54 @@ class Builder:
             rows = [r for r in rows if r['type'] == 'AudioClip']
             if kind == 'SFX' and any('/sfx/scenario/' in r['source'] for r in rows):
                 rows = [r for r in rows if '/sfx/scenario/' in r['source']]
+            logical='Audio/SFX/Scenario/'+name if kind=='SFX' else 'Audio/BGM/'+name
+            return self.native_audio(logical)
         matches = set()
         for row in rows:
             matches.add(self.pool(self.output(row, '.png' if kind in ['BG', 'CG'] else '.wav')))
         if len(matches) != 1:
             raise ValueError(f'{kind}:{name}: missing or differing exported identities ({len(matches)})')
         return matches.pop()
+
+    @lru_cache(None)
+    def native_audio(self, logical):
+        rows=self.reaction_rows[logical.rsplit('/',1)[-1].lower()]
+        try:
+            row=select_audio_identity(rows,logical)
+        except ValueError as exc:
+            if 'm_Container/type/flags required' not in str(exc):raise
+            sources={r['source'] for r in rows if r['source'].removeprefix('source/device/AssetBundles/Android/').lower()==logical.lower()}
+            if len(sources)!=1:raise ValueError('Missing exact collision bundle: '+logical) from exc
+            metadata=load_audio_bundle_metadata(str(self.root),next(iter(sources)))
+            row=select_audio_identity(rows,logical,metadata)
+        self.audio_identities[logical]={'objectKey':row['object_key'],'source':row['source']}
+        return self.pool(self.output(row,'.wav'))
+
+    def script_reaction(self, event, manifest, voices):
+        key = script_reaction_path(event, self.reaction_speakers)
+        if not key:return
+        for lang in voices:
+            url = self.native_audio(key.replace('Audio/','Audio/'+lang.upper()+'/'))
+            (manifest['audio'] if lang == 'kor' else manifest['audioLocales'].setdefault(lang, {}))[key] = url
+
+    def dialogue_voice(self,event,manifest,voices):
+        key=native_dialogue_voice_path(event,self.heroes,self.npcs,'original')
+        if not key:return
+        for lang in voices:
+            url=self.native_audio(native_dialogue_voice_path(event,self.heroes,self.npcs,lang))
+            (manifest['audio'] if lang=='kor' else manifest['audioLocales'].setdefault(lang,{}))[key]=url
+
+    def import_actor(self, asset, source):
+        atlas = source/asset['atlasUrl'].lstrip('/')
+        text = atlas.read_text('utf-8-sig');section=True;lines=[]
+        for raw in text.splitlines():
+            line=raw.strip()
+            if section and line and ':' not in line:
+                raw=Path(self.pool(atlas.parent/line)).name
+            lines.append(raw);section=not bool(line)
+        actor={**asset,'skeletonUrl':self.pool(source/asset['skeletonUrl'].lstrip('/')),'atlasUrl':self.pool_bytes('\n'.join(lines).encode('utf8'),'.atlas')}
+        self.assets[actor['id']]=actor
+        return actor
 
     @lru_cache(None)
     def actor(self, root):
@@ -173,6 +235,24 @@ class Builder:
                         queue.append(str(Path(url).parent / line).replace('\\', '/'))
                     section = not bool(line)
         self.common_manifest = common
+        common['effectResources']={};common['filterResources']={}
+        if self.runtime_root:
+            for record in read(self.runtime_root/'validation.json')['files']:
+                if not record['supported']:continue
+                source=self.runtime_root/'public'/record['path']
+                if hashlib.sha256(source.read_bytes()).hexdigest()!=record['sha256']:
+                    raise ValueError('Runtime definition changed after validation: '+record['path'])
+                queue=['/'+record['path']];copied=set()
+                while queue:
+                    url=queue.pop()
+                    if url in copied:continue
+                    copied.add(url);rel=url.lstrip('/');source=self.runtime_root/'public'/rel;target=self.out/rel
+                    if not source.is_file():raise ValueError('Runtime definition dependency unavailable: '+url)
+                    target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
+                    if source.suffix=='.json':queue.extend(urls(read(source)))
+                category=Path(record['path']).parent.name
+                name=Path(record['path']).name.removesuffix('.runtime.json')
+                common['effectResources' if category=='effects' else 'filterResources'][name]='/'+record['path']
         # Boot presence checks use these; launched episodes use their own manifests/catalogs.
         write(self.out / 'data/manifest.json', common)
         write(self.out / 'data/catalog.json', {'chapters': []})
@@ -187,20 +267,34 @@ class Builder:
         manifest = copy.deepcopy(self.common_manifest)
         requirements = []
         for e in ep['events'].values():
-            if e.get('SpecialEvent'):
-                raise ValueError('Unimplemented SpecialEvent: ' + str(e['SpecialEvent']))
-            if e.get('Reaction'):
-                raise ValueError('Scripted Reaction needs a native runtime route')
-            if e.get('CGType') == 8:
-                raise ValueError('Movie CG is not supported by this renderer')
+            if e.get('SpecialEvent') and e['SpecialEvent'] not in ['BGMSelect','TutorialNameCheck']:
+                raise ValueError('SpecialEvent requires recorded native execution context: ' + str(e['SpecialEvent']))
             # The engine ends on a missing terminal NextEvent; all other dangling links reject.
             for target in [e.get('NextEvent'), e.get('HiddenEvent'), *(e.get('Branchs') or [])]:
                 if target and int(target) > 0 and str(target) not in ep['events'] and not (target == e.get('NextEvent') and int(e['Uid']) == max(map(int, ep['events'])) and int(target) > int(e['Uid'])):
                     raise ValueError('Dangling event target: ' + str(target))
-        voices = check['local_chosen_voices']
-        actor_by_uid = {}
+        voices = self.recovered.complete_voices(eid) if self.recovered else None
+        voices = voices if voices is not None else check['local_chosen_voices']
+        manifest['scriptReactionSpeakers'] = self.reaction_speakers
+        manifest['actorVariants'] = {}
+        manifest['actorSkinDefaults'] = {}
+        manifest['actorSkinUids'] = {}
+        manifest['animationBlending'] = {}
+        manifest['sharedCG'] = {}
+        manifest['movies'] = {}
+        actor_by_variant = {}
+        for e in ep['events'].values():
+            self.script_reaction(e, manifest, voices)
+            self.dialogue_voice(e, manifest, voices)
+        supplemental_cg=self.supplement.get('resources',{}).get('sharedCG',{})
         for kind, key in self.refs[eid]:
-            if kind.startswith('Voice_') and kind[6:] not in voices:
+            if kind.startswith('Voice_'):
+                continue
+            if key in supplemental_cg and kind in ['CG','CG_Spine']:
+                rec=supplemental_cg[key];asset=self.import_actor(rec['actor'],self.root/rec['preparedRoot'])
+                manifest['actors'][asset['id']]=asset
+                manifest['sharedCG'][key]={'assetId':asset['id'],'senderResources':self.reaction_speakers['heroes']}
+                requirements.append({'asset':asset['id'],'animation':rec['binding']['idleAnimation']})
                 continue
             if kind in ['BG', 'CG']:
                 manifest['images'][key] = self.media(kind, key)
@@ -216,44 +310,58 @@ class Builder:
                 asset = resolved[0]
                 if kind == 'CG_Spine':
                     if any(e.get('CG') == key and e.get('CGType') not in [3, 7] for e in ep['events'].values()):
-                        raise ValueError('CG is a shared Spine attachment, not a standalone image: ' + key)
-                    manifest['actors'][key] = asset
-                    requirements += [{'asset': asset['id'], 'animation': str(e.get('CGAnimation') or 'Idle')} for e in ep['events'].values() if e.get('CG') == key]
+                        manifest['actors'][asset['id']] = asset
+                        manifest['sharedCG'][key]={'assetId':asset['id'],'senderResources':self.reaction_speakers['heroes']}
+                        requirements.append({'asset':asset['id'],'animation':key+'_Idle'})
+                    else:
+                        manifest['actors'][key] = asset
+                        requirements += [{'asset': asset['id'], 'animation': str(e.get('CGAnimation') or 'Idle')} for e in ep['events'].values() if e.get('CG') == key]
                 else:
                     typ, uid, skin, _ = key.split(':', 3)
-                    if int(typ) not in [0, 2, 6, 7]:
+                    if int(typ) not in range(8):
                         raise ValueError('Character type requires separate native renderer: ' + typ)
-                    if uid in actor_by_uid and actor_by_uid[uid] != asset['id']:
-                        raise ValueError('Character changes skeleton within episode: ' + uid)
-                    actor_by_uid[uid] = asset['id']
+                    variant=json.dumps([int(typ),int(uid),skin or 'Normal'],separators=(',',':'))
+                    if variant in actor_by_variant and actor_by_variant[variant]!=asset['id']:
+                        raise ValueError('Ambiguous actor variant: '+variant)
+                    actor_by_variant[variant] = asset['id']
+                    manifest['actorVariants'][variant]=asset['id']
+                    skinrow=next((s for s in self.skins.values() if s['UnitUid']==int(uid) and s['SkinKey']==skin),None)
+                    if skinrow:
+                        manifest['actorSkinUids'][variant]=skinrow['Uid']
+                        manifest['animationBlending'][str(skinrow['Uid'])]=[r for r in self.blending.values() if r['SkinUid']==skinrow['Uid']]
+                        manifest['actorSkinDefaults'][variant]=skinrow.get('SpineBattleSkinName' if int(typ) in [1,3] else 'SpineStandingSkinName') or ('Normal' if int(typ) in [0,2,4,5] else 'Shadow_Off')
                     row = self.heroes.get(uid) or self.npcs.get(uid)
                     hero = uid in self.heroes
                     name = self.locales['zh-CN'].get(row[14 if hero else 2], uid) if row else uid
                     color = '#' + str(row[20 if hero else 6]).lstrip('#') if row else '#FFFFFF'
                     manifest['characters'][uid] = {'assetId': asset['id'], 'displayName': name, 'color': color}
                     manifest['actors'][asset['id']] = asset
-            elif kind == 'Effect' and key.split(':', 1)[1] != 'Cartoon_Boom_1':
+            elif kind == 'Effect' and key.split(':', 1)[1] != 'Cartoon_Boom_1' and key.split(':', 1)[1] not in manifest.get('effectResources',{}):
                 raise ValueError('Effect has no converted runtime: ' + key)
-            elif kind == 'Filter' and key not in ['Spotlight_1', 'Cartoon_Focus_Filter_1', 'Cartoon_Focus_Filter_2']:
+            elif kind == 'Filter' and key not in ['Spotlight_1', 'Cartoon_Focus_Filter_1', 'Cartoon_Focus_Filter_2'] and key not in manifest.get('filterResources',{}):
                 raise ValueError('Filter has no converted runtime: ' + key)
             elif kind == 'Movie':
-                raise ValueError('Movie unsupported')
+                movie=identify_movie(self.root,key)
+                manifest['movies'][key]={'url':self.pool(movie['path'])}
         for f in ep['characters'].values():
             for slot, uid in enumerate(f['Characters']):
                 if not uid:
                     continue
-                aid = actor_by_uid.get(str(uid))
+                typ=(f.get('CharacterTypes') or [0]*7)[slot]
+                source_skin=(f.get('SkinKeys') or [None]*7)[slot] or 'Normal'
+                aid = actor_by_variant.get(json.dumps([typ,int(uid),source_skin],separators=(',',':')))
                 if not aid:
                     row = self.npcs.get(str(uid))
                     if row and not row[5] and float((f.get('Scale') or [0]*7)[slot]) == 0:
                         manifest['characters'][str(uid)] = {'assetId': '', 'displayName': self.locales['zh-CN'].get(row[2], row[2]), 'color': '#' + str(row[6]).lstrip('#')}
+                        manifest['actorVariants'][json.dumps([typ,int(uid),source_skin],separators=(',',':'))]=''
                         continue
                     raise ValueError('No actor route: ' + str(uid))
                 animation = (f.get('Motions') or [None]*7)[slot] or 'Idle_1'
-                skin = (f.get('Skins') or [None]*7)[slot] or (f.get('SkinKeys') or [None]*7)[slot]
-                if not skin and f['CharacterTypes'][slot] not in [6, 7]:
-                    skin = 'Normal'
-                requirements.append({'asset': aid, 'animation': animation, 'skin': skin})
+                variant=json.dumps([typ,int(uid),source_skin],separators=(',',':'))
+                default='Normal' if typ in [0,2,4,5] else 'Shadow_Off'
+                skin = (f.get('Skins') or [None]*7)[slot] or manifest['actorSkinDefaults'].get(variant) or default
+                requirements.append({'asset': aid, 'animation': animation, 'frameMotion':True,'characterType':typ, 'skin': skin, 'skinFallbacks':[default,'default']})
         self.portraits(ep, manifest)
         category, ch, meta = self.meta[eid]
         entry = {'uid': int(eid), 'chapterUid': check['chapter'], 'title': meta['name'],
@@ -322,7 +430,7 @@ class Builder:
         self.common()
         self.chapter_episodes = collections.defaultdict(dict)
         self.excluded = []
-        candidates = [(eid, c) for eid, c in self.checks.items() if c['passes_exports']['anyText_anyVoice']]
+        candidates = [(eid, c) for eid, c in self.checks.items() if c['passes_exports']['anyText_anyVoice'] or self.recovered and self.recovered.complete_voices(eid) is not None]
         if retry_rejected:
             prior = read(self.out / 'audit/candidates.json')
             old_audit = read(self.out / 'audit/preparation.json')
@@ -360,6 +468,7 @@ class Builder:
                   'audit': {'candidates': len(candidates) + (len(prepared_ids) if retry_rejected else 0), 'prepared': len(self.entries), 'rejected': len(self.rejected), 'excluded': len(self.excluded)}}
         write(self.out / 'audit/candidates.json', report)
         write(self.out / 'audit/preparation.json', {'rejected': self.rejected, 'excluded': self.excluded, 'requirements': self.requirements, 'assets': self.assets})
+        write(self.out / 'audit/audio-identities.json',self.audio_identities)
         # Do not replace the public catalog: only the verifier can admit candidates.
         print('PREPARED', report['audit'], '->', self.out, flush=True)
 
@@ -370,6 +479,8 @@ if __name__ == '__main__':
     ap.add_argument('--prepared-root', required=True, help='Existing prepared pack root containing data/ and media/')
     ap.add_argument('--output', required=True)
     ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--source-recovery', type=Path, help='Verified source recovery report; re-evaluate previously excluded episodes')
+    ap.add_argument('--runtime-resources', type=Path, help='Private particle exporter output, checked by validate-runtime-effects.mjs')
     ap.add_argument('--retry-rejected', action='store_true', help='Retain prior prepared entries and retry rejections; inputs must be the SAME snapshot')
     args = ap.parse_args()
     Builder(args).run(args.limit, args.retry_rejected)

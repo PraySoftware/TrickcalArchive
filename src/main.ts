@@ -3,6 +3,7 @@ import {launchOptions} from './engine/launch-options.ts';
 import {Application} from 'pixi.js';
 import {StoryPlayer,buildEpisode,type ChapterData} from './engine/story.ts';
 import {AudioDirector} from './engine/audio.ts';
+import {dialogueVoiceKey} from './engine/dialogue-voice.ts';
 import {nativeChannelGains} from './engine/audio-mix.ts';
 import {LanguageSettings,LANGUAGE_STORAGE_KEY,uiStrings,languageFontFallback,textLanguages,type TextLanguage,type VoiceLanguage} from './engine/languages.ts';
 import {BrowserResources} from './engine/browser-resources.ts';
@@ -37,6 +38,7 @@ const params=new URLSearchParams(location.search);
 const launch=launchOptions(params);
 const fontStyle=document.createElement('style');fontStyle.textContent="@font-face{font-family:'KN Bobohei';src:url('"+assetURL('/media/fonts/KNBobohei-Bold.ttf')+"')}";document.head.append(fontStyle);
 let app:Application,scene:StoryScene,player:StoryPlayer,popups:StoryPopupLayer;
+let movieSkipRequest:{scene:StoryScene;token:number}|undefined;
 let uiAudio:AudioDirector;
 let loadingScreen:LoadingScreen;
 let loadingUIReady=false;
@@ -129,6 +131,7 @@ async function changeLanguage(request:{kind:'ui'|'story'|'voice';value:string}){
 const volumes={master:1,bgm:1,voice:1,sfx:1,video:1};
 function applyAudioVolumes(){
   scene?.audio.setVolumes(nativeChannelGains(volumes,volumes.master));
+  scene?.movie.setVolume(volumes.video*volumes.master);
   uiAudio?.setVolumes(nativeChannelGains({bgm:1,voice:1,sfx:1},volumes.master));
 }
 function playUISound(cue:{key:string;phase?:string}){uiSounds.push({...cue});if(uiSounds.length>1000)uiSounds.shift();uiAudio?.unlock();scene?.audio.unlock();uiAudio?.playCue(cue.key,'sfx');}
@@ -139,7 +142,7 @@ async function prepareEpisode(uid:number,voice:VoiceLanguage=languages.value.voi
   const result=await preparation.run(files,url=>resources.load(url),state=>{if(current())loadingScreen.update(.1+.8*state.progress,state.phase,state.current,state.completed,state.total);},signal);
   if(current()){preparedFiles=result;preparedEpisodeId=uid;}
 }
-function closePopup(force=false){if(!force&&player?.snapshot().phase==='choice')return;costumes.cancel();costumePanelRevision++;costumeChangeRevision++;popups?.close();scene?.setBlocked(scene.controls.isMenuOpen());scene?.setControlsSuppressed(false);}
+function closePopup(force=false){if(!force&&player?.snapshot().phase==='choice')return;if(movieSkipRequest){movieSkipRequest.scene.movie.resolveSkip(movieSkipRequest.token,false);movieSkipRequest=undefined;}costumes.cancel();costumePanelRevision++;costumeChangeRevision++;popups?.close();scene?.setBlocked(scene.controls.isMenuOpen());scene?.setControlsSuppressed(false);}
 function updateCostumePanel(status:'ready'|'loading'|'error'='ready',file?:string){popups?.setCostumes({catalogs:costumeCatalogs,selected:costumes.selections(),status,file});}
 async function loadCurrentCostumes(){
   const revision=++costumePanelRevision,epoch=player.snapshot().epoch;
@@ -193,7 +196,8 @@ function popupAction(name:PopupAction,value?:unknown){
   if(name==='close')closePopup();
   else if(name==='voice'){
     const event=player.episode.events[String(Number(value))];
-    if(event?.Voice){scene.audio.unlock();scene.audio.replayVoice(String(event.Voice),Number(event.VoiceVolume??1));}
+    const voiceKey=event&&dialogueVoiceKey(event,manifest.scriptReactionSpeakers);
+    if(voiceKey){scene.audio.unlock();scene.audio.replayVoice(voiceKey,Number(event?.VoiceVolume??1));}
   }
   else if(name==='seek'){closePopup();scene.controls.setMenuOpen(false);scene.setBlocked(false);const uid=Number(value);if(player.snapshot().history.some(h=>h.uid===uid))player.rewind(uid);else player.seek(uid);}
   else if(name==='choose'){closePopup(true);player.choose(Number(value));}
@@ -204,11 +208,12 @@ function popupAction(name:PopupAction,value?:unknown){
   else if(name==='language')void changeLanguage(value as Parameters<typeof changeLanguage>[0]);
   else if(name==='costume')void changeCostume(value as Parameters<typeof changeCostume>[0]);
   else if(name==='costumeReload')void loadCurrentCostumes();
-  else if(name==='skip'){closePopup();scene.controls.setMenuOpen(false);scene.setBlocked(false);player.end();}
+  else if(name==='skip'){const movie=movieSkipRequest;movieSkipRequest=undefined;closePopup();scene.controls.setMenuOpen(false);scene.setBlocked(false);if(movie)movie.scene.movie.resolveSkip(movie.token,true);else player.end();}
   else if(name==='restart'){closePopup();void loadEpisode(episodeId).catch(fail);}
   else if(name==='next'){const next=nextEpisode();if(next){closePopup();void loadEpisode(next.uid).catch(fail);}}
 }
 function action(name:string,value?:unknown){
+  if(name==='movieSkip'){movieSkipRequest={scene,token:Number(value)};showPopup('skip');return;}
   if(name==='previous')player.rewind();
   else if(name==='history'){
     const entries=[...player.snapshot().history],s=player.snapshot();

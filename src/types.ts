@@ -7,6 +7,15 @@ export interface GameManifest extends UIManifest {
   audio:Record<string,string>;
   audioLocales?:Record<string,Record<string,string>>;
   actors:Record<string,ActorAsset>;
+  actorVariants?:Record<string,string>;
+  actorSkinDefaults?:Record<string,string>;
+  actorSkinUids?:Record<string,number>;
+  animationBlending?:Record<string,import('./actors/native-blending.ts').NativeBlendRow[]>;
+  sharedCG?:Record<string,{assetId:string;senderResources:Record<string,string>}>;
+  scriptReactionSpeakers?:import('./engine/script-reactions.ts').ScriptReactionSpeakers;
+  effectResources?:Record<string,string>;
+  filterResources?:Record<string,string>;
+  movies?:Record<string,{url:string}>;
   characters:Record<string,{assetId:string;displayName:string;color?:string;scale?:number}>;
   fonts:{regularUrl:string;cjkUrl:string;japaneseUrl:string};
 }

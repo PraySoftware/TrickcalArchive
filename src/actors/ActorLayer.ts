@@ -25,6 +25,9 @@ import { InteractionPlayback } from "./playback.ts";
 import { followPosition, verifiedSkeletonScale } from "./deformation.ts";
 import { DeferredInteractionEnd } from "./end-gate.ts";
 import { PinchBounce, easeInElastic17 } from "./bounce.ts";
+import {nativeStorySkin} from '../engine/actor-variants.ts';
+import {nativeStoryAnimation,nativeBattleStanding} from './native-animation.ts';
+import type {NativeBlendRow} from './native-blending.ts';
 
 export interface ActorAsset {
   id: string;
@@ -45,6 +48,9 @@ export interface ActorPose {
   animation?: string;
   loop?: boolean;
   skin?: string;
+  nativeSkinDefault?:string;
+  nativeMotion?:{requested?:string;characterType:number};
+  blendingRows?:readonly NativeBlendRow[];
   tint?: number;
   gestures?: Gesture[];
 }
@@ -250,7 +256,7 @@ export class ActorLayer extends Container {
     } finally { spine?.destroy({children:true,texture:false,baseTexture:false}); }
   }
   /** Keep the wrapper and Color identities: active source move jobs hold references to both. */
-  async replaceAssets(replacements:ReadonlyMap<number,{asset:ActorAsset;skin?:string}>):Promise<void>{
+  async replaceAssets(replacements:ReadonlyMap<number,Pick<ActorPose,'asset'|'skin'|'nativeSkinDefault'|'blendingRows'>>):Promise<void>{
     if(this.dead)return;
     const revision=this.gate.begin();
     const changes=[...this.actors.values()].flatMap(actor=>{
@@ -259,12 +265,13 @@ export class ActorLayer extends Container {
     });
     await Promise.all(changes.map(({next})=>Assets.load([next.asset.skeletonUrl,next.asset.atlasUrl])));
     if(!this.gate.isCurrent(revision))return;
-    const staged:{actor:Actor;next:{asset:ActorAsset;skin?:string};spine:Spine}[]=[];
+    const staged:{actor:Actor;next:Pick<ActorPose,'asset'|'skin'|'nativeSkinDefault'|'blendingRows'>;spine:Spine}[]=[];
     try {
       for(const {actor,next} of changes){
         const spine=Spine.from(next.asset.skeletonUrl,next.asset.atlasUrl,{autoUpdate:false});
         staged.push({actor,next,spine});installManualPose(spine);
-        const skin=next.skin?spine.skeleton.data.findSkin(next.skin):spine.skeleton.data.defaultSkin;
+        const skinName=next.nativeSkinDefault?nativeStorySkin(next.skin,next.nativeSkinDefault,spine.skeleton.data.skins.map(s=>s.name)):next.skin;
+        const skin=skinName?spine.skeleton.data.findSkin(skinName):spine.skeleton.data.defaultSkin;
         if(next.skin&&!skin)throw Error('Missing outfit skin '+next.skin);
         if(skin)spine.skeleton.setSkin(skin);
         spine.skeleton.setSlotsToSetupPose();
@@ -272,9 +279,11 @@ export class ActorLayer extends Container {
           if(!old?.animation)return;
           // Wardrobe changes terminate the old costume's reaction (and its queued End2).
           // Resume the authored story instead of stranding a copied End without its return queue.
-          if(index===0&&actor.playback.isActive){
-            const story=actor.pose.animation;
+          if(index===0&&(actor.playback.isActive||actor.pose.nativeMotion)){
+            const motion=actor.pose.nativeMotion;
+            const story=motion?nativeStoryAnimation(motion.requested,nativeBattleStanding(motion.characterType),spine.skeleton.data.animations.map(a=>a.name)).name:actor.pose.animation;
             if(story&&spine.skeleton.data.findAnimation(story))spine.state.setAnimation(0,story,actor.pose.loop??true);
+            else this.report({kind:'missing-animation',slot:actor.pose.slot,animation:story});
             return;
           }
           if(spine.skeleton.data.findAnimation(old.animation.name)){
@@ -295,8 +304,8 @@ export class ActorLayer extends Container {
       const old=actor.spine,index=actor.view.getChildIndex(old);
       old.state.removeListener(actor.listener);
       actor.view.removeChild(old);actor.view.addChildAt(spine,index);
-      actor.spine=spine;actor.key=assetKey(next.asset);actor.pose={...actor.pose,...next};
-      actor.playback=new InteractionPlayback(spine.state);
+      actor.playback.dispose();actor.spine=spine;actor.key=assetKey(next.asset);actor.pose={...actor.pose,...next};
+      actor.playback=new InteractionPlayback(spine.state,next.blendingRows);actor.playback.setBlendingRows(next.blendingRows);
       actor.deformationScale=verifiedSkeletonScale(next.asset.unitySkeletonScale);
       actor.capabilities=resolveCapabilities(spine.skeleton.data.animations.map(a=>a.name),spine.skeleton.data.bones.map(b=>b.name),actor.pose.gestures);
       spine.state.addListener(actor.listener);
@@ -399,7 +408,7 @@ export class ActorLayer extends Container {
             spine,
             capabilities,
             listener,
-            playback: new InteractionPlayback(spine.state),
+            playback: new InteractionPlayback(spine.state,pose.blendingRows),
             endGate: new DeferredInteractionEnd(),
           };
           spine.state.addListener(listener);
@@ -470,11 +479,13 @@ export class ActorLayer extends Container {
   }
 
   private applyPose(actor: Actor, pose: ActorPose) {
+    if(pose.nativeMotion)pose={...pose,animation:nativeStoryAnimation(pose.nativeMotion.requested,nativeBattleStanding(pose.nativeMotion.characterType),actor.spine.skeleton.data.animations.map(a=>a.name)).name};
     this.clearBounce(actor);
     actor.endGate.invalidate();
     const interrupted = actor.playback.isActive;
     actor.playback.cancel();
     const previous = actor.pose;
+    actor.playback.setBlendingRows(pose.blendingRows);
     actor.pose = pose;
     actor.deformationScale = verifiedSkeletonScale(pose.asset.unitySkeletonScale);
     if(actor.deformationScale===undefined) this.report({kind:'interaction-bone-units-unverified',slot:pose.slot,asset:pose.asset.id,unitySkeletonScale:pose.asset.unitySkeletonScale ?? null});
@@ -493,8 +504,9 @@ export class ActorLayer extends Container {
       1,
     );
     if (previous.skin !== pose.skin || !spine.state.getCurrent(0)) {
-      const skin = pose.skin
-        ? skeleton.data.findSkin(pose.skin)
+      const name=pose.nativeSkinDefault?nativeStorySkin(pose.skin,pose.nativeSkinDefault,skeleton.data.skins.map(s=>s.name)):pose.skin;
+      const skin = name
+        ? skeleton.data.findSkin(name)
         : skeleton.data.defaultSkin;
       if (skin || !pose.skin) {
         if (skin) skeleton.setSkin(skin);
@@ -869,7 +881,7 @@ export class ActorLayer extends Container {
     actor.spine.state.removeListener(actor.listener);
     actor.spine.state.clearTracks();
     actor.view.removeAllListeners();
-    actor.view.destroy({ children: true, texture: false, baseTexture: false });
+    actor.playback.dispose();actor.view.destroy({ children: true, texture: false, baseTexture: false });
   }
   clear(): void {
     this.gate.invalidate();

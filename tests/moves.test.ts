@@ -45,11 +45,12 @@ const row = (
   IsRelative: true,
   ...extra,
 });
-function harness(table: Record<string, MoveRow[]>) {
+function harness(table: Record<string, MoveRow[]>, random?: () => number) {
   const node = { x: 10, y: 20, rotation: 0, alpha: 1, scale: { x: -3, y: 3 } },
     animations: unknown[] = [];
   const timeline = new MoveTimeline({
     table,
+    random,
     actors: {
       getActorView: () => node,
       playAnimation: (...args) => animations.push(args),
@@ -337,9 +338,9 @@ test("negative MoveTime completes a built-in once at external MoveDelay", () => 
   assert.equal(a.node.x, 764);
   assert.equal(a.timeline.isRunning(), false);
 });
-test("seeded CrazyBounce moves all three tracks, restores rest and is independent of tick size", () => {
-  const a = harness({}),
-    b = harness({});
+test("native CrazyBounce with a replayed random stream is independent of tick size and restores rest", () => {
+  const a = harness({}, () => .2),
+    b = harness({}, () => .2);
   for (const x of [a, b]) x.timeline.start(0, [{ key: "CrazyBounce" }]);
   a.timeline.tick(0.375);
   for (let i = 0; i < 3; i++) b.timeline.tick(0.125);
@@ -355,10 +356,9 @@ test("seeded CrazyBounce moves all three tracks, restores rest and is independen
     alpha: 1,
     scale: { x: -3, y: 3 },
   });
-  assert.ok(
-    a.timeline
-      .getDiagnostics()
-      .some((d) => d.kind === "seeded-shake-approximation"),
+  assert.equal(
+    a.timeline.getDiagnostics().some((d) => d.kind.includes("approximation")),
+    false,
   );
 });
 test("all three source Shake variants move and return without retaining offsets", () => {

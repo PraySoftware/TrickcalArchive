@@ -42,7 +42,20 @@
     "tests/ui-sdf.test.ts",
     "tests/ui-sliced.test.ts",
     "tests/ui-spine.test.ts",
-    "tests/test-site.test.ts"
+    "tests/test-site.test.ts",
+    "tests/actor-variants.test.ts",
+    "tests/audio-reaction-channel.test.ts",
+    "tests/composite-fade.test.ts",
+    "tests/movie.test.ts",
+    "tests/move-coverage.test.ts",
+    "tests/runtime-effect-coverage.test.ts",
+    "tests/script-reactions.test.ts",
+    "tests/shared-cg.test.ts",
+    "tests/story-effect-gate.test.ts",
+    "tests/special-events.test.ts",
+    "tests/native-animation.test.ts",
+    "tests/dialogue-voice.test.ts",
+    "tests/native-blending.test.ts"
   ],
   "assets": [
     "tests/auto-advance.test.ts",

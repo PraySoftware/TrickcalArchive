@@ -9,6 +9,9 @@ import {parseArgs} from 'node:util';
 import {chromium} from 'playwright';
 import {storyDirectoryEpisodes} from '../src/test-site/model.ts';
 import {MoveTimeline} from '../src/render/moves.ts';
+import {resolveFrameActor} from '../src/engine/actor-variants.ts';
+import {nativeStoryAnimation,nativeBattleStanding} from '../src/actors/native-animation.ts';
+import {validateParticleDefinition,sampleFilterParticles} from '../src/render/filters.ts';
 const {values}=parseArgs({options:{pack:{type:'string'},url:{type:'string'},channel:{type:'string',default:'chrome'}}});
 if(!values.pack||!values.url)throw Error('Required: --pack <private-pack> --url <site-base-url>');
 const root=path.resolve(values.pack),base=new URL(values.url.endsWith('/')?values.url:values.url+'/');
@@ -59,14 +62,25 @@ try{
  for(const entry of prepared.episodes){
   const errors=[...commonErrors];
   for(const req of audit.requirements[entry.uid]??[]){const decoded=probeResults[req.asset];if(!decoded||decoded.error)errors.push('Spine decode: '+req.asset+': '+decoded?.error);else{
-   if(req.skin&&!decoded.skins.includes(req.skin))errors.push('Missing skin: '+req.asset+'/'+req.skin);
-   if(req.animation&&!decoded.animations.includes(req.animation))errors.push('Missing animation: '+req.asset+'/'+req.animation);
+   if(req.skin&&![req.skin,...req.skinFallbacks??[]].some(s=>decoded.skins.includes(s)))errors.push('Missing native skin candidates: '+req.asset+'/'+req.skin);
+   const animation=req.frameMotion?nativeStoryAnimation(req.animation,nativeBattleStanding(req.characterType),decoded.animations).name:req.animation;
+   if(animation&&!decoded.animations.includes(animation))errors.push('Missing animation: '+req.asset+'/'+animation);
   }}
   errors.push(...inspect(entry.manifest),...inspect(entry.catalog),...inspect('/data/chapters/'+entry.chapterUid+'.json'));
   const chapter=read(publicPath('/data/chapters/'+entry.chapterUid+'.json')),ep=chapter.episodes[entry.uid];
   const manifest=read(publicPath(entry.manifest));
   for(const e of Object.values(ep.events))for(const uid of e.EmoticonUid??[])if(uid){const animation=emoticons[uid]?.EmoticonType;if(!animation||!probeResults['helper:emoticon']?.animations?.includes(animation))errors.push('Missing emoticon animation: '+uid+'/'+animation);}
-  for(const f of Object.values(ep.characters))for(let slot=0;slot<f.Characters.length;slot++){const uid=f.Characters[slot],aid=manifest.characters[uid]?.assetId;if(!aid)continue;for(const key of (f.Moves??[]).slice(slot*5,slot*5+5)){if(!key)continue;const rows=moves[key];if(!rows){const timeline=new MoveTimeline({table:moves,actors:{getActorView:()=>({x:0,y:0,rotation:0,alpha:1,scale:{x:1,y:1}}),playAnimation:()=>{}},coordinateSpace:'unity'});timeline.start(0,[{key}]);if(timeline.getDiagnostics().some(d=>d.kind==='unknown-move-key'))errors.push('Unknown move key: '+key);continue;}for(const row of rows)if(row.MoveType===18&&!probeResults[aid]?.animations?.includes(row.MoveValue?.[0]))errors.push('Missing move animation: '+aid+'/'+row.MoveValue?.[0]);}}
+  for(const f of Object.values(ep.characters))for(let slot=0;slot<f.Characters.length;slot++){
+   if(!f.Characters[slot])continue;
+   let aid;try{aid=resolveFrameActor(manifest,f,slot)?.id;}catch(error){errors.push(String(error));continue;}if(!aid)continue;
+   const node={x:0,y:0,rotation:0,alpha:1,scale:{x:1,y:1}},fade={alpha:1};
+   const timeline=new MoveTimeline({table:moves,random:()=>.5,actors:{getActorView:()=>node,getActorColor:()=>({r:1,g:1,b:1,a:1}),acquireRenderTextureFade:()=>fade,releaseRenderTextureFade:()=>{},playAnimation:(_slot,name)=>{if(!probeResults[aid]?.animations?.includes(name))errors.push('Missing move animation: '+aid+'/'+name);}},coordinateSpace:'unity'});
+   timeline.start(slot,Array.from({length:5},(_,channel)=>{const i=slot*5+channel;return{key:f.Moves?.[i]??null,delay:f.MoveDelays?.[i]??0,duration:f.MoveTimes?.[i]??0,loop:false,flip:f.MoveFlips?.[i]??false};}));timeline.tick(0);timeline.tick(60);
+   for(const diagnostic of timeline.getDiagnostics())if(/unknown|unsupported|invalid|nonfinite/.test(diagnostic.kind))errors.push('Move capability: '+diagnostic.kind+'/'+JSON.stringify(diagnostic));
+   timeline.clear();
+  }
+  const definitions=new Set([...Object.values(manifest.effectResources??{}),...Object.values(manifest.filterResources??{})]);
+  for(const url of definitions)try{const def=read(publicPath(url));validateParticleDefinition(def);sampleFilterParticles(def,.5);}catch(error){errors.push('Particle capability: '+url+': '+error.message);}
   const keys=Object.values(ep.events).flatMap(e=>[e.TextIndex,...e.BranchTexts??[]]).filter(Boolean);
   for(const {story} of entry.languages)if(keys.some(k=>typeof locales[story][k]!=='string'))errors.push('Missing text: '+story);
   if(errors.length)rejected.push({uid:entry.uid,reason:[...new Set(errors)].join('; ')});else accepted.push(entry);

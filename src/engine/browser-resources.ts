@@ -16,7 +16,7 @@ export class BrowserResources {
  async load(url:string){
   url=assetURL(url);
   if(this.files.has(url))return;
-  if(/\.(?:wav|mp3|ogg|m4a)$/i.test(url)){
+  if(/\.(?:wav|mp3|ogg|m4a|mp4|webm)$/i.test(url)){
    if(!hasPreparedAudio(url)){const response=await fetch(url,{signal:AbortSignal.timeout(45000)});if(!response.ok)throw Error('HTTP '+response.status);storePreparedAudio(url,await response.blob());}
   }else if(/\.(?:ttf|otf|woff2?)$/i.test(url)){
    // FontFace is registered with its source family by boot, after all bytes arrive.

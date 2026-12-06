@@ -14,6 +14,7 @@ export class AudioDirector {
   private bgm:AudioPort|null=null;
   private bgmName='';
   private voice:AudioPort|null=null;
+  private reaction:AudioPort|null=null;
   private effects:AudioPort[]=[];
   private pending:Pending[]=[];
   private generation=0;
@@ -71,13 +72,18 @@ export class AudioDirector {
     return sound;
   }
   setVoiceSources(sources?:Record<string,string>){
-    if(this.voice)this.stopCue(this.voice);this.voiceSources=sources;
+    if(this.voice)this.stopCue(this.voice);this.stopReaction();this.voiceSources=sources;
   }
+  /** Native fromLast=1 fixed source: independent from dialogue/history (fromLast=0). */
+  playReaction(key:string,gain=1):AudioPort|null {
+    this.stopReaction();this.reaction=this.make(key,'voice',Number.isFinite(gain)?Math.max(0,Math.min(1,gain)):1);return this.reaction;
+  }
+  stopReaction(){if(this.reaction)this.stopCue(this.reaction);this.reaction=null;}
   addSources(sources:Record<string,string>){Object.assign(this.sources,sources);}
-  stopCue(sound:AudioPort){const wasActive=this.active.delete(sound);if(this.voice===sound)this.voice=null;this.resumeSounds.delete(sound);this.blocked.delete(sound);this.effects=this.effects.filter(s=>s!==sound);sound.pause();if(wasActive&&this.gains.get(sound)?.channel==='voice')sound.dispatchEvent(new Event(VOICE_INTERRUPTED_EVENT));}
-  setVolumes(volumes:Partial<typeof this.volumes>){for(const key of ['bgm','voice','sfx'] as const)if(Number.isFinite(volumes[key]))this.volumes[key]=Math.max(0,Math.min(1,volumes[key]!));for(const sound of [this.bgm,this.voice,...this.effects]){if(!sound)continue;const gain=this.gains.get(sound);if(gain)sound.volume=Math.max(0,Math.min(1,this.volumes[gain.channel]*gain.gain));}}
-  pause(){if(this.suspended)return;this.suspended=true;for(const sound of [this.bgm,this.voice,...this.effects])if(sound){if(!sound.paused&&!sound.ended&&!this.finished.has(sound))this.resumeSounds.add(sound);sound.pause();}}
+  stopCue(sound:AudioPort){const wasActive=this.active.delete(sound);if(this.voice===sound)this.voice=null;if(this.reaction===sound)this.reaction=null;this.resumeSounds.delete(sound);this.blocked.delete(sound);this.effects=this.effects.filter(s=>s!==sound);sound.pause();if(wasActive&&this.gains.get(sound)?.channel==='voice')sound.dispatchEvent(new Event(VOICE_INTERRUPTED_EVENT));}
+  setVolumes(volumes:Partial<typeof this.volumes>){for(const key of ['bgm','voice','sfx'] as const)if(Number.isFinite(volumes[key]))this.volumes[key]=Math.max(0,Math.min(1,volumes[key]!));for(const sound of this.active){const gain=this.gains.get(sound);if(gain)sound.volume=Math.max(0,Math.min(1,this.volumes[gain.channel]*gain.gain));}}
+  pause(){if(this.suspended)return;this.suspended=true;for(const sound of this.active){if(!sound.paused&&!sound.ended&&!this.finished.has(sound))this.resumeSounds.add(sound);sound.pause();}}
   resume(){if(!this.suspended)return;this.suspended=false;for(const sound of this.resumeSounds)if(this.active.has(sound)&&!sound.ended&&!this.finished.has(sound))void sound.play().catch(error=>{if(this.active.has(sound)&&error?.name!=='AbortError')this.blocked.add(sound);});this.resumeSounds.clear();}
   unlock(){if(this.suspended)return;for(const sound of this.blocked)if(!this.finished.has(sound))void sound.play().then(()=>this.blocked.delete(sound)).catch(()=>{});}
-  stop(){this.generation++;this.pending=[];if(this.voice)this.stopCue(this.voice);this.active.clear();this.pause();this.resumeSounds.clear();this.blocked.clear();this.suspended=false;this.bgm=null;this.voice=null;this.effects=[];this.bgmName='';}
+  stop(){this.generation++;this.pending=[];if(this.voice)this.stopCue(this.voice);this.stopReaction();this.pause();this.active.clear();this.resumeSounds.clear();this.blocked.clear();this.suspended=false;this.bgm=null;this.voice=null;this.effects=[];this.bgmName='';}
 }

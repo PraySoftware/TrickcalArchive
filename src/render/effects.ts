@@ -9,20 +9,20 @@ export interface EmoticonRow {
 }
 export interface EffectRow {Uid:number;EffectType?:string;[key:string]:unknown}
 export interface EffectDiagnostic {code:string;message:string;slot?:number;uid?:number;epoch?:number;eventUid?:number;episodeUid?:number;[key:string]:unknown}
-export interface EmoticonCue {slot:number;uid:number;animation:string;x:number;y:number;scaleX:number;scaleY:number;rotation:number;delay:number;duration?:number;hideAfter?:number}
+export interface EmoticonCue {slot:number;uid:number;animation:string;x:number;y:number;scaleX:number;scaleY:number;rotation:number;delay:number;duration?:number;hideAfter?:number;loop?:boolean}
 export interface EmoticonPlayback {view:Container;duration:number;update:(seconds:number)=>void;dispose:()=>void}
 export interface EffectLayerOptions {
   manifest:{actors:Record<string,ActorAsset>};emoticonTable:Record<string,EmoticonRow>;effectTable?:Record<string,EffectRow>;
   /** Optional deterministic loader seam. The default loads the exact manifest Spine asset. */
   createEmoticon?:(asset:ActorAsset,cue:EmoticonCue)=>Promise<EmoticonPlayback>;
   createParticle?:(resource:string,cue:EmoticonCue)=>Promise<EmoticonPlayback>;
-  particleDefinitions?:Record<string,CartoonBoomDefinition>;
+  particleDefinitions?:Record<string,CartoonBoomDefinition|import('./filters.ts').FilterDefinition>;
   onSound?:(key:string)=>void;
 }
 type Event=Record<string,unknown>;
 const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
 const finite=(value:unknown,fallback=0)=>{const number=Number(value);return Number.isFinite(number)?number:fallback;};
-const override=(values:unknown[],slot:number,tableValue:unknown)=>finite(values[slot])||finite(tableValue);
+const originalUiEffects=new Set(['Cartoon_Boom_1','Flash_1','Explosion_1','Cartoon_Focus_1','Cartoon_Focus_2','Cartoon_Focus_3','Fire_1','Macaron_1','1st_Aniversary','No_Pet_1']);
 
 /** Native PlayCoroutine adds event offsets/delay to the table; only scale has a zero fallback. */
 export function resolveEmoticonCues(event:Event,table:Record<string,EmoticonRow>){
@@ -54,7 +54,7 @@ async function createSpine(asset:ActorAsset,cue:EmoticonCue):Promise<EmoticonPla
     dispose:()=>spine.destroy({children:true,texture:false,baseTexture:false})};
 }
 
-export interface UnityCurveKey {time:number;value:number;inSlope:number;outSlope:number;weightedMode?:number}
+export interface UnityCurveKey {time:number;value:number;inSlope:number;outSlope:number;weightedMode?:number;inWeight?:number;outWeight?:number}
 export interface UnityMinMaxCurve {minMaxState:number;scalar:number;minScalar?:number;maxCurve?:{m_Curve:UnityCurveKey[]};minCurve?:{m_Curve:UnityCurveKey[]}}
 interface UnityColor {r:number;g:number;b:number;a:number}
 interface UnityGradient {[key:string]:unknown;m_NumColorKeys?:number;m_NumAlphaKeys?:number}
@@ -74,8 +74,14 @@ function hermite(keys:UnityCurveKey[],time:number){
   if(!keys.length)throw new Error('Enabled Unity curve has no keys');
   if(time<=keys[0].time)return keys[0].value;if(time>=keys.at(-1)!.time)return keys.at(-1)!.value;
   const end=keys.findIndex(key=>key.time>time),a=keys[end-1],b=keys[end];
-  if((a.weightedMode??0)!==0||(b.weightedMode??0)!==0)throw new Error('Weighted particle curves are not implemented');
   if(!Number.isFinite(a.outSlope)||!Number.isFinite(b.inSlope))return a.value;
+  if(((a.weightedMode??0)&2)||((b.weightedMode??0)&1)){
+    const delta=b.time-a.time,out=((a.weightedMode??0)&2)?a.outWeight??1/3:1/3,inside=((b.weightedMode??0)&1)?b.inWeight??1/3:1/3;
+    const cubic=(u:number,p0:number,p1:number,p2:number,p3:number)=>{const v=1-u;return v*v*v*p0+3*v*v*u*p1+3*v*u*u*p2+u*u*u*p3;};
+    let low=0,high=1;
+    for(let i=0;i<48;i++){const mid=(low+high)/2;if(cubic(mid,a.time,a.time+delta*out,b.time-delta*inside,b.time)<time)low=mid;else high=mid;}
+    return cubic((low+high)/2,a.value,a.value+a.outSlope*delta*out,b.value-b.inSlope*delta*inside,b.value);
+  }
   const delta=b.time-a.time,t=(time-a.time)/delta,t2=t*t,t3=t2*t;
   return (2*t3-3*t2+1)*a.value+(t3-2*t2+t)*delta*a.outSlope+(-2*t3+3*t2)*b.value+(t3-t2)*delta*b.inSlope;
 }
@@ -182,11 +188,15 @@ export class EffectLayer extends Container {
     const particleCues:EmoticonCue[]=[];
     for(const [slot,value] of array(event.EffectUid).slice(0,3).entries()){
       const uid=finite(value);if(!uid)continue;const row=this.options.effectTable?.[String(uid)];
-      if(row?.EffectType!=='Cartoon_Boom_1'){this.report({code:'unsupported-effect',uid,resource:row?.EffectType,message:'Effect resource has no implemented runtime renderer.'});continue;}
-      if(row.EffectLoop||array(event.EffectLoop)[slot]){this.report({code:'unsupported-particle-loop',uid,slot,message:'This source particle prefab is a one-shot; looping event override is not implemented.'});continue;}
-      const scale=override(array(event.EffectScale),slot,row.EffectScale)||1;
-      particleCues.push({slot,uid,animation:row.EffectType,x:override(array(event.EffectPosX),slot,row.EffectX),y:-override(array(event.EffectPosY),slot,row.EffectY),
-        scaleX:scale,scaleY:scale,rotation:-finite(row.EffectRotation)*Math.PI/180,delay:Math.max(0,override(array(event.EffectDelay),slot,row.EffectDelay)),duration:finite(row.EffectTime)>0?finite(row.EffectTime):undefined});
+      if(!row?.EffectType||(!originalUiEffects.has(row.EffectType)&&!this.options.particleDefinitions?.[row.EffectType]&&!this.options.createParticle)){
+        this.report({code:'unsupported-effect',uid,slot,resource:row?.EffectType,message:'Effect resource has no verified runtime definition.'});continue;
+      }
+      if(row.EffectBone){this.report({code:'unsupported-effect-bone',uid,slot,resource:row.EffectType,bone:row.EffectBone,message:'Source effect requires Highlight CG bone attachment.'});continue;}
+      if(finite(row.EffectResourceType)===1){this.report({code:'unsupported-effect-resource-type',uid,slot,resource:row.EffectType,message:'Source effect is a UI animation prefab, not a particle resource.'});continue;}
+      const eventScale=finite(array(event.EffectScale)[slot]),tableScale=finite(row.EffectScale),scale=(Math.abs(eventScale)<1.1210387714598537e-44?(tableScale>0?tableScale:1):eventScale)*(finite(row.EffectResourceType)===2?100:1);
+      particleCues.push({slot,uid,animation:row.EffectType,x:finite(array(event.EffectPosX)[slot])+finite(row.EffectX),y:-(finite(array(event.EffectPosY)[slot])+finite(row.EffectY)),
+        scaleX:scale,scaleY:scale,rotation:-finite(row.EffectRotation)*Math.PI/180,delay:Math.max(0,finite(array(event.EffectDelay)[slot])+finite(row.EffectDelay)),duration:finite(row.EffectTime)>0?finite(row.EffectTime):undefined,
+        loop:Boolean(row.EffectLoop||array(event.EffectLoop)[slot])});
     }
     const asset=this.options.manifest.actors.emoticon;
     if(!asset&&result.cues.length)this.report({code:'missing-emoticon-asset',message:'manifest.actors.emoticon is missing'});
@@ -199,7 +209,14 @@ export class EffectLayer extends Container {
       try{
         if(particle){
           if(this.options.createParticle)playback=await this.options.createParticle(scheduled.cue.animation,scheduled.cue);
-          else{const definition=this.options.particleDefinitions?.[scheduled.cue.animation]??rebaseAssetData(await Assets.load<CartoonBoomDefinition>(assetURL('/data/effects/Cartoon_Boom_1.runtime.json')));playback=await createCartoonBoom(definition);}
+          else{
+            const name=scheduled.cue.animation;if(!/^[A-Za-z0-9_-]+$/.test(name))throw new Error('Invalid original effect resource key '+name);
+            const definition=this.options.particleDefinitions?.[name]??rebaseAssetData(await Assets.load<CartoonBoomDefinition|import('./filters.ts').FilterDefinition>(assetURL('/data/effects/'+name+'.runtime.json')));
+            if('emitters' in definition){
+              const {createFilterParticlePlayback,particleDefinitionDuration}=await import('./filters.ts');
+              const resource=await createFilterParticlePlayback(definition);playback={...resource,duration:particleDefinitionDuration(definition)};
+            }else playback=await createCartoonBoom(definition);
+          }
         }else playback=await factory(asset,scheduled.cue);
       }
       catch(error){if(!this.dead&&revision===this.revision)this.report({code:particle?'particle-load-failed':'emoticon-load-failed',slot:scheduled.cue.slot,uid:scheduled.cue.uid,message:String(error)});return;}
@@ -214,8 +231,8 @@ export class EffectLayer extends Container {
     const playback=scheduled.playback;if(!playback||scheduled.finished)return;
     const local=this.elapsed-scheduled.cue.delay;if(local<0){playback.view.visible=false;return;}
     if(!scheduled.started){scheduled.started=true;if(!scheduled.particle)this.options.onSound?.('SFX_Emoticon_'+scheduled.cue.animation.split('_')[0]);}
-    const duration=scheduled.particle?(scheduled.cue.duration??playback.duration):scheduled.cue.hideAfter!==undefined?scheduled.cue.hideAfter+1:Infinity;
-    if(!Number.isFinite(playback.duration)||playback.duration<0){this.report({code:'invalid-emoticon-duration',slot:scheduled.cue.slot,uid:scheduled.cue.uid,message:'Spine animation duration is invalid'});this.finish(scheduled);return;}
+    const duration=scheduled.particle?(scheduled.cue.duration??(scheduled.cue.loop?Infinity:playback.duration)):scheduled.cue.hideAfter!==undefined?scheduled.cue.hideAfter+1:Infinity;
+    if(Number.isNaN(playback.duration)||playback.duration<0||(!scheduled.particle&&!Number.isFinite(playback.duration))){this.report({code:'invalid-emoticon-duration',slot:scheduled.cue.slot,uid:scheduled.cue.uid,message:'Animation duration is invalid'});this.finish(scheduled);return;}
     playback.view.visible=true;
     const target=Math.min(local,duration),delta=target-scheduled.advanced;
     if(delta>0){playback.update(delta);scheduled.advanced=target;}

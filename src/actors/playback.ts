@@ -1,14 +1,30 @@
+import { updateNativeAnimationBlending, type NativeBlendRow } from "./native-blending.ts";
 import type { AnimationState, TrackEntry } from '@esotericsoftware/spine-core';
 
-/** Main interaction is native track 0. Other source-driven tracks are untouched. */
+/** Main interaction is native track0; optional native skin rows own companion tracks. */
 export class InteractionPlayback {
   private state: AnimationState;
   private story?: {name:string;loop:boolean};
   private active=false;
   private returning?: TrackEntry;
   private afterEntry?: TrackEntry;
+  private blendRows?: readonly NativeBlendRow[];
+  private blendListener = { start: (entry: TrackEntry) => {
+    if (entry.trackIndex === 0 && entry.animation)
+      updateNativeAnimationBlending(this.state, this.blendRows, entry.animation.name);
+  }};
   readonly mix=.30000001192092896;
-  constructor(state: AnimationState) { this.state=state; }
+  constructor(state: AnimationState, blendRows?: readonly NativeBlendRow[]) {
+    this.state=state;
+    this.blendRows=blendRows;
+    state.addListener(this.blendListener);
+  }
+  setBlendingRows(rows: readonly NativeBlendRow[] | undefined): void {
+    this.blendRows=rows;
+    const name=this.state.getCurrent(0)?.animation?.name;
+    if(name)updateNativeAnimationBlending(this.state, rows, name);
+  }
+  dispose(): void { this.state.removeListener(this.blendListener); }
   private refresh() {
     if(this.returning && this.state.getCurrent(0)===this.returning) {
       this.active=false;

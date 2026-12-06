@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Container} from 'pixi.js';
+import {evaluateUnityCurve,EffectLayer} from '../src/render/effects.ts';
+import {sampleFilterParticles,type FilterDefinition,type FilterEmitter} from '../src/render/filters.ts';
+import * as filters from '../src/render/filters.ts';
+
+const constant=(scalar:number)=>({minMaxState:0,scalar});
+const color={minMaxState:0,maxColor:{r:1,g:1,b:1,a:1}};
+function fixture():FilterDefinition {
+  const emitter:FilterEmitter={objectKey:'fixture:1',path:'Root/Loop/Particle',phase:'Loop',order:0,pixelScale:100,
+    transform:{m_LocalPosition:{x:0,y:0,z:0},m_LocalRotation:{x:0,y:0,z:0,w:1},m_LocalScale:{x:1,y:1,z:1}},
+    renderer:{m_RenderMode:0,m_Pivot:{x:0,y:0,z:0}},sprites:[{url:'/original.png',name:'original',width:32,height:32,pivot:{x:.5,y:.5}}],
+    material:{shaderName:'Epidgames/Mobile/Particles/Alpha Blended',shaderProperties:[],data:{},blend:{destBlend:{val:10}}},
+    particle:{lengthInSec:1,simulationSpeed:1,looping:true,startDelay:constant(0),InitialModule:{enabled:true,maxNumParticles:100,startLifetime:constant(.75),startSpeed:constant(0),startSize:constant(1),startRotation:constant(0),startColor:color},
+      EmissionModule:{enabled:true,rateOverTime:constant(0),m_Bursts:[{time:0,countCurve:constant(1),cycleCount:1,repeatInterval:0,probability:1}]},
+      ShapeModule:{enabled:false},SizeModule:{enabled:false},ColorModule:{enabled:false},VelocityModule:{enabled:false},UVModule:{enabled:false}}};
+  return {id:'fixture',seed:11,phaseDurations:{},emitters:[emitter]};
+}
+
+test('weighted Unity curves invert time handles instead of rejecting authored weights',()=>{
+  const value=evaluateUnityCurve({minMaxState:1,scalar:1,maxCurve:{m_Curve:[
+    {time:0,value:0,inSlope:0,outSlope:0,weightedMode:2,outWeight:.1},
+    {time:1,value:1,inSlope:0,outSlope:0,weightedMode:1,inWeight:.6}]}},.3125);
+  // At Bezier parameter .5, x=.3125 and y=.5.
+  assert.ok(Math.abs(value-.5)<1e-8);
+});
+
+test('loop burst random values retain birth identity when the seek window changes',()=>{
+  const d=fixture();const initial=d.emitters[0].particle.InitialModule as Record<string,unknown>;
+  initial.startSize={minMaxState:3,minScalar:1,scalar:3};initial.startLifetime=constant(1.5);
+  const a=sampleFilterParticles(d,1.25)[1];
+  const b=sampleFilterParticles(d,2.25);
+  assert.equal(b.length,2);assert.equal(a.width,b[0].width);
+});
+
+test('source burst probability zero never emits particles',()=>{
+  const d=fixture();const emission=d.emitters[0].particle.EmissionModule as {m_Bursts:{probability:number}[]};emission.m_Bursts[0].probability=0;
+  assert.deepEqual(sampleFilterParticles(d,.25),[]);
+});
+
+test('sprite-sheet frames select exact exported sprites from authored normalized frame curves',()=>{
+  const d=fixture(),e=d.emitters[0];e.sprites.push({...e.sprites[0],url:'/second.png'});
+  e.particle.UVModule={enabled:true,mode:1,timeMode:0,cycles:1,frameOverTime:constant(.75),startFrame:constant(0)};
+  assert.equal(sampleFilterParticles(d,.25)[0].textureUrl,'/second.png');
+});
+
+test('disabled sprite-sheet data cannot replace the material texture used by the original shader',()=>{
+  const d=fixture();d.emitters[0].material.textureUrl='/authored-material.png';d.emitters[0].particle.UVModule={enabled:false,mode:1};
+  assert.equal(sampleFilterParticles(d,.25)[0].textureUrl,'/authored-material.png');
+});
+
+test('rotation over lifetime integrates angular velocity in source radians',()=>{
+  const d=fixture();d.emitters[0].particle.RotationModule={enabled:true,separateAxes:false,curve:constant(2)};
+  assert.equal(sampleFilterParticles(d,.25)[0].rotation,-.5);
+});
+
+test('RectTransform anchored position is preserved for authored filter bars',()=>{
+  const d=fixture();d.emitters[0].pixelScale=1;d.emitters[0].transform.m_AnchoredPosition={x:12,y:879};
+  const p=sampleFilterParticles(d,.25)[0];assert.equal(p.x,12);assert.equal(p.y,-879);
+});
+
+test('mirrored source phase transforms compose particle scale and authored offsets',()=>{
+  const apply=(filters as unknown as {applyParticleCanvasTransform?:(view:Container,m:{a:number;b:number;c:number;d:number;tx:number;ty:number})=>void}).applyParticleCanvasTransform;
+  assert.equal(typeof apply,'function');const view=new Container();
+  view.position.set(5,-4);view.scale.set(7,8);apply!(view,{a:-2,b:0,c:0,d:3,tx:10,ty:-20});view.transform.updateLocalTransform();
+  assert.deepEqual([view.localTransform.a,view.localTransform.d,view.localTransform.tx,view.localTransform.ty],[-14,24,0,-32]);view.destroy();
+});
+
+test('time-varying emission integrates rate before scheduling birth times',()=>{
+  const d=fixture(),emission=d.emitters[0].particle.EmissionModule as Record<string,unknown>;
+  emission.m_Bursts=[];emission.rateOverTime={minMaxState:1,scalar:1,maxCurve:{m_Curve:[{time:0,value:0,inSlope:4,outSlope:4},{time:1,value:4,inSlope:4,outSlope:4}]}};
+  assert.equal(sampleFilterParticles(d,.5).length,0);assert.equal(sampleFilterParticles(d,.9).length,1);
+});
+
+test('stretched billboard velocity scale depends on speed rather than particle age',()=>{
+  const d=fixture(),e=d.emitters[0];(e.particle.InitialModule as Record<string,unknown>).startSpeed=constant(2);
+  e.renderer={m_RenderMode:1,m_LengthScale:1,m_VelocityScale:.5,m_Pivot:{x:0,y:0,z:0}};
+  assert.equal(sampleFilterParticles(d,.25)[0].height,200);assert.equal(sampleFilterParticles(d,.5)[0].height,200);
+});
+
+test('constant source force uses acceleration rather than replacing start velocity',()=>{
+  const d=fixture();d.emitters[0].particle.ForceModule={enabled:true,x:constant(4),y:constant(0),z:constant(0)};
+  assert.equal(sampleFilterParticles(d,.5)[0].x,50);
+});
+
+test('changing source force is integrated twice across normalized lifetime',()=>{
+  const d=fixture();(d.emitters[0].particle.InitialModule as Record<string,unknown>).startLifetime=constant(1);
+  d.emitters[0].particle.ForceModule={enabled:true,x:{minMaxState:1,scalar:1,maxCurve:{m_Curve:[{time:0,value:0,inSlope:4,outSlope:4},{time:1,value:4,inSlope:4,outSlope:4}]}},y:constant(0),z:constant(0)};
+  assert.ok(Math.abs(sampleFilterParticles(d,.5)[0].x-100/12)<1e-8);
+});
+
+test('unsupported source modules fail closed before returning an incomplete picture',()=>{
+  const d=fixture();d.emitters[0].particle.NoiseModule={enabled:true};
+  assert.throws(()=>sampleFilterParticles(d,.25),/NoiseModule/);
+});
+
+test('unknown source shaders fail closed even if their texture could be displayed',()=>{
+  const d=fixture();d.emitters[0].material.shaderName='Shader Graphs/Unverified';
+  assert.throws(()=>sampleFilterParticles(d,.25),/shader/i);
+});
+
+test('the verified OldTV fragment keeps its source material texture and receives the playback clock',()=>{
+  const d=fixture(),m=d.emitters[0].material as typeof d.emitters[0]['material'] & Record<string,unknown>;
+  m.shaderName='Shader Graphs/FX_Glitch_OldTV';m.textureUrl='/native-noise.png';m.nativeShader={language:'GLSL300ES',fragment:'#version 300 es\nprecision highp float;out vec4 SV_Target0;void main(){SV_Target0=vec4(1.0);}',sourceSha256:'fixture'};
+  const particle=sampleFilterParticles(d,.25)[0];assert.equal(particle.textureUrl,'/native-noise.png');assert.equal(particle.nativeShader?.time,.25);
+  d.phaseDurations.Start=1;assert.equal(sampleFilterParticles(d,1.25)[0].nativeShader?.time,1.25,'shader time survives the Start-to-Loop phase switch');
+});
+
+test('native dissolve receives authored CustomData0 curves independently from particle color',()=>{
+  const d=fixture(),e=d.emitters[0];e.material.shaderName='Shader Graphs/FX_Simple_Dissolve_Step';
+  (e.material as unknown as Record<string,unknown>).nativeShader={language:'GLSL300ES',fragment:'#version 300 es\nvoid main(){}',sourceSha256:'fixture'};
+  e.particle.CustomDataModule={enabled:true,mode0:1,mode1:0,vectorComponentCount0:4,vector0_0:constant(0),vector0_1:constant(1),vector0_2:constant(.3),vector0_3:constant(15)};
+  assert.deepEqual(sampleFilterParticles(d,.25)[0].nativeShader?.customData,[0,1,.3,15]);
+});
+
+test('effect factories admit original UI prefabs beyond Cartoon Boom and preserve loop lifetime',async()=>{
+  let disposed=0;const view=new Container();const layer=new EffectLayer({manifest:{actors:{}},emoticonTable:{},effectTable:{'1':{Uid:1,EffectType:'Cartoon_Focus_1',EffectLoop:true}},
+    createParticle:async()=>({view,duration:1,update:()=>{},dispose:()=>{disposed++;view.destroy();}})});
+  layer.enter({Uid:1,EffectUid:[1]},1);await layer.ready;layer.tick(20);
+  assert.equal(layer.children.length,1);assert.equal(disposed,0);assert.deepEqual(layer.getDiagnostics(),[]);
+  layer.clear();assert.equal(disposed,1);layer.destroy();
+});
