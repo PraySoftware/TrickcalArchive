@@ -358,7 +358,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
         sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;
       }
       sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);
-      if(focus){const thickness=.18+(i%4)*.05;sprite.width=Math.max(1,p.width*thickness);sprite.height=p.height*2.5;sprite.alpha=p.alpha*.85;}
+      if(focus){const thickness=.30+(i%4)*.06,width=window.innerWidth||1440,height=window.innerHeight||810,center=view.toLocal({x:width*.5,y:height*.5});sprite.width=Math.max(1,p.width*thickness);sprite.height=Math.max(2000,p.height*20);sprite.alpha=p.alpha*.85;sprite.anchor.set(.5,.5);sprite.position.set(center.x,center.y);sprite.rotation=p.rotation;}
       else{sprite.width=p.width;sprite.height=p.height;sprite.alpha=p.alpha;}
       sprite.rotation=p.rotation;sprite.tint=p.color;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
@@ -431,6 +431,8 @@ export class FilterLayer extends Container {
   getDiagnostics():readonly FilterDiagnostic[]{return this.diagnostics.map(d=>({...d}));}
   override destroy(options?:boolean|IDestroyOptions){if(this.dead)return;this.dead=true;this.clear();super.destroy(options);}
 }
+
+
 
 
 
