@@ -25,7 +25,7 @@ const finite=(value:unknown,fallback=0)=>{const number=Number(value);return Numb
 const originalUiEffects=new Set(['Cartoon_Boom_1','Flash_1','Explosion_1','Cartoon_Focus_1','Cartoon_Focus_2','Cartoon_Focus_3','Fire_1','Macaron_1','1st_Aniversary','No_Pet_1']);
 
 export function effectCueScale(eventScale:number,tableScale:number,resourceType:number,effectName=''):number{
-  const uiScale=effectName.startsWith('Cartoon_Focus')?0.01:1;
+  const uiScale=effectName.startsWith('Cartoon_Focus')?0.25:1;
   return (Math.abs(eventScale)<1.1210387714598537e-44?(tableScale>0?tableScale:1):eventScale)*(resourceType===2?100:uiScale);
 }
 /** Native PlayCoroutine adds event offsets/delay to the table; only scale has a zero fallback. */
@@ -266,3 +266,6 @@ export class EffectLayer extends Container {
   getDiagnostics():readonly EffectDiagnostic[]{return this.diagnostics.map(diagnostic=>({...diagnostic}));}
   override destroy(options?:boolean|IDestroyOptions){if(this.dead)return;this.dead=true;this.clear();super.destroy(options);}
 }
+
+
+
