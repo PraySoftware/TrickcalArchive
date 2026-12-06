@@ -341,7 +341,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
       }else if(trails.has(p.id)){
         trails.get(p.id)!.destroy({texture:false,baseTexture:false});trails.delete(p.id);trailHistory.delete(p.id);
       }
-      if(p.mesh){
+      if(p.mesh&&!focus){
         if(sprite&&!(sprite instanceof SimpleMesh)){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});sprite=undefined;}
         if(!sprite){sprite=new SimpleMesh(texture,new Float32Array(p.mesh.positions),new Float32Array(p.mesh.uvs),new Uint16Array(p.mesh.indices),DRAW_MODES.TRIANGLES);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;}
         else{sprite.vertices=new Float32Array(p.mesh.positions);sprite.texture=texture;}
@@ -357,7 +357,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
         sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;
       }
       sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);
-      if(focus){const thickness=.05+(i%4)*.03,angle=p.rotation,rx=90,ry=60,gap=1/Math.sqrt((Math.cos(angle)/rx)**2+(Math.sin(angle)/ry)**2),dx=-Math.sin(angle),dy=Math.cos(angle);sprite.width=Math.max(1,p.width*thickness);sprite.height=p.height;sprite.alpha=p.alpha*.85;sprite.anchor.set(.5,.5);const shift=p.height/2+gap;sprite.position.set(p.x+dx*shift,p.y+dy*shift);}
+      if(focus){const thickness=.05+(i%4)*.03,angle=p.rotation,rx=650,ry=450,gap=1/Math.sqrt((Math.cos(angle)/rx)**2+(Math.sin(angle)/ry)**2),dx=-Math.sin(angle),dy=Math.cos(angle);sprite.width=Math.max(1,p.width*thickness);sprite.height=p.height*4;sprite.alpha=p.alpha*.85;sprite.anchor.set(.5,.5);const shift=sprite.height/2+gap;sprite.position.set(p.x+dx*shift,p.y+dy*shift);}
       else{sprite.width=p.width;sprite.height=p.height;sprite.alpha=p.alpha;}
       sprite.rotation=p.rotation;sprite.tint=p.color;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
@@ -430,6 +430,7 @@ export class FilterLayer extends Container {
   getDiagnostics():readonly FilterDiagnostic[]{return this.diagnostics.map(d=>({...d}));}
   override destroy(options?:boolean|IDestroyOptions){if(this.dead)return;this.dead=true;this.clear();super.destroy(options);}
 }
+
 
 
 
