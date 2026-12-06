@@ -14,7 +14,7 @@ test('NPC reactions use NPC category without a resource-name directory or a visi
   key:'Audio/Voice/NPC/NPC_Line',sender:30,name:'NPC_Line',kind:'npc',fromLast:1,gain:1,
  });
  assert.equal(resolveScriptReaction({Sender:20,Reaction:'Pat'},speakers)?.key,'Audio/Voice/Hero/Ner/Pat');
- for(const event of [{Sender:0,Reaction:'a'},{Sender:-1,Reaction:'a'},{Sender:999,Reaction:'a'},{Sender:10,Reaction:''},{Sender:10,Reaction:1}])assert.equal(resolveScriptReaction(event,speakers),null);
+ for(const event of [{Sender:0,Reaction:'a'},{Sender:-1,Reaction:'a'},{Sender:999,Reaction:'a'},{Sender:10,Reaction:''},{Sender:10,Reaction:'   '},{Sender:10,Reaction:1}])assert.equal(resolveScriptReaction(event,speakers),null);
  assert.equal(resolveScriptReaction({Sender:10,Reaction:' Line ',VoiceVolume:-1},speakers)?.name,' Line ');
 });
 

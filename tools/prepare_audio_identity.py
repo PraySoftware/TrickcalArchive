@@ -10,7 +10,7 @@ PREFIX = 'assets/02.resources/addressableresources/'
 
 def native_dialogue_voice_path(event, heroes, npcs, language='kor'):
     sender, voice = event.get('Sender'), event.get('Voice')
-    if not isinstance(sender, int) or sender < 1 or not isinstance(voice, str) or not voice:
+    if not isinstance(sender, int) or sender < 1 or not isinstance(voice, str) or not voice.strip():
         return None
     if str(sender) in heroes:
         hero = heroes[str(sender)]
@@ -24,6 +24,20 @@ def native_dialogue_voice_path(event, heroes, npcs, language='kor'):
     if language not in ('jpn', 'kor', 'original'):
         raise ValueError('Unknown native audio language: ' + str(language))
     return path if language == 'original' else path.replace('Audio/', 'Audio/' + language.upper() + '/')
+
+
+def narrow_audio_rows(rows, roots, kind):
+    """Restrict audio candidates to the event's resolved source roots.
+
+    A story reference resolves to source roots first; a same-named clip in another
+    bundle is not a native candidate. SFX keeps the scenario bundle when the
+    resolution contains both scenario and general roots.
+    """
+    wanted = {str(root).lower() for root in roots}
+    rows = [row for row in rows if row['source'].removeprefix('source/device/AssetBundles/Android/').lower() in wanted]
+    if kind == 'SFX' and any('/sfx/scenario/' in row['source'] for row in rows):
+        rows = [row for row in rows if '/sfx/scenario/' in row['source']]
+    return rows
 
 
 def select_audio_identity(rows, logical_path, bundle_metadata=None):

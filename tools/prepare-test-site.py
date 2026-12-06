@@ -7,7 +7,7 @@ from story_listing import classify_story
 from recovered_sources import RecoveredSources
 from prepare_script_reactions import build_script_reaction_speakers, script_reaction_path, select_script_reaction_asset
 from prepare_movie import identify_movie
-from prepare_audio_identity import native_dialogue_voice_path, select_audio_identity, load_audio_bundle_metadata
+from prepare_audio_identity import native_dialogue_voice_path, narrow_audio_rows, select_audio_identity, load_audio_bundle_metadata
 from pathlib import Path
 from urllib.parse import unquote
 from functools import lru_cache
@@ -26,12 +26,38 @@ def write(path, data):
     os.replace(temp, path)
 
 
+def audio_logical_path(rows, kind, name):
+    """Choose the native container prefix from the resolved bundle, not the event field name."""
+    sources = [row['source'].lower() for row in rows]
+    if kind == 'BGM' or (kind == 'SFX' and any('/audio/bgm/' in source for source in sources)):
+        return 'Audio/BGM/' + name
+    if kind == 'SFX' and any('/sfx/scenario/' in source for source in sources):
+        return 'Audio/SFX/Scenario/' + name
+    return 'Audio/SFX/' + name
+
+
 def urls(value):
     if isinstance(value, str):
         return {value} if value.startswith(('/data/', '/media/')) else set()
     if isinstance(value, (list, dict)):
         return set().union(*(urls(v) for v in (value.values() if isinstance(value, dict) else value)))
     return set()
+
+
+def flatten_blending(table):
+    """Normalize SpineAnimationBlending rows from raw or already-normalized exports."""
+    rows = []
+    values = table.values() if isinstance(table, dict) else table
+    for value in values:
+        if isinstance(value, dict):
+            rows.append(value)
+        elif isinstance(value, list):
+            for row in value:
+                if isinstance(row, dict):
+                    rows.append(row)
+                elif isinstance(row, (list, tuple)) and len(row) >= 5:
+                    rows.append({'Uid': row[0], 'SkinUid': row[1], 'Ani': row[2], 'TrackIndex': row[3], 'GroupUid': row[4]})
+    return rows
 
 
 class Builder:
@@ -51,13 +77,14 @@ class Builder:
         self.locales = {v: read(self.prepared / f'data/locales/{v}.json') for v in ['zh-CN', 'zh-TW', 'en', 'ja']}
         self.heroes, self.npcs = [read(self.cn / f'tables/{n}.json.gz') for n in ['HeroInfo', 'NPCInfo']]
         self.skins = read(self.cn / 'normalized/AllSkinInfo.json.gz')
-        self.blending = read(self.cn / 'tables/SpineAnimationBlending.json.gz')
+        self.blending = flatten_blending(read(self.cn / 'tables/SpineAnimationBlending.json.gz'))
         recovery = getattr(args, 'source_recovery', None)
         self.recovered = RecoveredSources(self.root, recovery) if recovery else None
         self.supplement = read(Path(recovery).parent/'source-supplement.json') if recovery and (Path(recovery).parent/'source-supplement.json').exists() else {}
         self.reaction_speakers = build_script_reaction_speakers(self.heroes, self.npcs)
         self.reaction_rows = collections.defaultdict(list)
         self.audio_identities = {}
+        self.audio_cache = {}
         self.runtime_root = Path(args.runtime_resources).resolve() if getattr(args, 'runtime_resources', None) else None
         self.assets, self.requirements, self.rejected, self.entries = {}, {}, [], []
         self.native = {}
@@ -122,10 +149,8 @@ class Builder:
             rows = sprites or [r for r in rows if r['type'] == 'Texture2D']
         else:
             rows = [r for r in rows if r['type'] == 'AudioClip']
-            if kind == 'SFX' and any('/sfx/scenario/' in r['source'] for r in rows):
-                rows = [r for r in rows if '/sfx/scenario/' in r['source']]
-            logical='Audio/SFX/Scenario/'+name if kind=='SFX' else 'Audio/BGM/'+name
-            return self.native_audio(logical)
+            rows = narrow_audio_rows(rows, roots, kind)
+            return self.native_audio(audio_logical_path(rows, kind, name), rows)
         matches = set()
         for row in rows:
             matches.add(self.pool(self.output(row, '.png' if kind in ['BG', 'CG'] else '.wav')))
@@ -133,9 +158,12 @@ class Builder:
             raise ValueError(f'{kind}:{name}: missing or differing exported identities ({len(matches)})')
         return matches.pop()
 
-    @lru_cache(None)
-    def native_audio(self, logical):
-        rows=self.reaction_rows[logical.rsplit('/',1)[-1].lower()]
+    def native_audio(self, logical, rows=None):
+        if rows is None:
+            rows=self.reaction_rows[logical.rsplit('/',1)[-1].lower()]
+        cache_key=(logical, tuple(sorted(row['object_key'] for row in rows)))
+        if cache_key in self.audio_cache:
+            return self.audio_cache[cache_key]
         try:
             row=select_audio_identity(rows,logical)
         except ValueError as exc:
@@ -145,7 +173,9 @@ class Builder:
             metadata=load_audio_bundle_metadata(str(self.root),next(iter(sources)))
             row=select_audio_identity(rows,logical,metadata)
         self.audio_identities[logical]={'objectKey':row['object_key'],'source':row['source']}
-        return self.pool(self.output(row,'.wav'))
+        url=self.pool(self.output(row,'.wav'))
+        self.audio_cache[cache_key]=url
+        return url
 
     def script_reaction(self, event, manifest, voices):
         key = script_reaction_path(event, self.reaction_speakers)
@@ -328,7 +358,7 @@ class Builder:
                     skinrow=next((s for s in self.skins.values() if s['UnitUid']==int(uid) and s['SkinKey']==skin),None)
                     if skinrow:
                         manifest['actorSkinUids'][variant]=skinrow['Uid']
-                        manifest['animationBlending'][str(skinrow['Uid'])]=[r for r in self.blending.values() if r['SkinUid']==skinrow['Uid']]
+                        manifest['animationBlending'][str(skinrow['Uid'])]=[r for r in self.blending if r['SkinUid']==skinrow['Uid']]
                         manifest['actorSkinDefaults'][variant]=skinrow.get('SpineBattleSkinName' if int(typ) in [1,3] else 'SpineStandingSkinName') or ('Normal' if int(typ) in [0,2,4,5] else 'Shadow_Off')
                     row = self.heroes.get(uid) or self.npcs.get(uid)
                     hero = uid in self.heroes
@@ -398,6 +428,8 @@ class Builder:
             default = defaults[0] if defaults else None
             native_icon = row[16 if hero else 4]
             icon = (default.get('SkinIcon') if default else None) or native_icon
+            if not icon:
+                continue
             requested = {v for f in ep['characters'].values() for i, cid in enumerate(f['Characters']) if cid == uid for v in [(f.get('SkinKeys') or [None]*7)[i]] if v}
             selected_skins = [v for v in self.skins.values() if v['UnitUid'] == uid and (v['IsDefault'] or v['SkinKey'] in requested)]
             def export(name):

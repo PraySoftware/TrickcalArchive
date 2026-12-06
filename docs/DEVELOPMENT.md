@@ -10,9 +10,9 @@ npm test
 npm run build
 ```
 
-默认 `npm test` 只运行 [`test-suites.json`](../test-suites.json) 中的 unit 清单，使用合成对象、数学状态和代码合同，不读取游戏资产。当前256项默认测试可在无资源的新克隆中运行。
+默认 `npm test` 只运行 [`test-suites.json`](../test-suites.json) 中的 unit 清单，使用合成对象、数学状态和代码合同，不读取游戏资产。当前353项默认测试可在无资源的新克隆中运行。
 
-Python 的16项纯逻辑测试也不需要游戏数据：
+Python 的49项纯逻辑测试（1项按依赖跳过）也不需要游戏数据：
 
 ```sh
 npm run test:python

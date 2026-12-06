@@ -30,6 +30,7 @@ class NativeAudioIdentityTest(unittest.TestCase):
                          'Audio/JPN/Voice/Hero/Kommy/Voice_Kommy_Anger2')
         self.assertEqual(m.native_dialogue_voice_path({'Sender': 20, 'Voice': 'Line'}, heroes, {'20': []}), 'Audio/KOR/Voice/NPC/Line')
         self.assertIsNone(m.native_dialogue_voice_path({'Sender': 0, 'Voice': 'Line'}, heroes, {}))
+        self.assertIsNone(m.native_dialogue_voice_path({'Sender': 10, 'Voice': ' '}, heroes, {}))
 
     def test_same_bundle_collision_follows_native_full_container_order_not_rows_or_preload_order(self):
         rows = [row(1, 'wav'), row(2, 'ogg')]
@@ -56,6 +57,23 @@ class NativeAudioIdentityTest(unittest.TestCase):
                 m.select_audio_identity(rows, 'Audio/SFX/Scenario/Walk', metadata)
         with self.assertRaisesRegex(ValueError, 'bundle'):
             m.select_audio_identity([row(1, 'wav', 'a'), row(2, 'ogg', 'b')], 'Audio/SFX/Scenario/Walk', bundle([(1, 'wav', 0), (2, 'ogg', 1)]))
+
+    def test_event_resolved_roots_drop_same_named_clips_in_other_bundles(self):
+        prefix = 'source/device/AssetBundles/Android/'
+        rows = [
+            dict(object_key='CAB:1', source=prefix + 'audio/sfx/scenario/sfx_crepe_walk'),
+            dict(object_key='CAB:2', source=prefix + 'audio/sfx/sfx_crepe_walk'),
+        ]
+        self.assertEqual(
+            [r['object_key'] for r in m.narrow_audio_rows(rows, ['audio/sfx/scenario/sfx_crepe_walk'], 'SFX')],
+            ['CAB:1'])
+        # A resolution containing both roots keeps the native scenario bundle.
+        self.assertEqual(
+            [r['object_key'] for r in m.narrow_audio_rows(rows, ['audio/sfx/scenario/sfx_crepe_walk', 'audio/sfx/sfx_crepe_walk'], 'SFX')],
+            ['CAB:1'])
+        self.assertEqual(
+            [r['object_key'] for r in m.narrow_audio_rows(rows, ['audio/sfx/sfx_crepe_walk'], 'SFX')],
+            ['CAB:2'])
 
 
 if __name__ == '__main__':

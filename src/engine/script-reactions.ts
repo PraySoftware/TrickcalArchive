@@ -5,7 +5,7 @@ export interface ScriptReactionRequest {key:string;sender:number;name:string;kin
 /** SoundClientExtensions.PlayDialogueReActionSound 0x67d7fd4: no gesture or skin lookup. */
 export function resolveScriptReaction(event:ScriptReactionEvent,speakers:ScriptReactionSpeakers):ScriptReactionRequest|null {
  const sender=Number(event.Sender),name=event.Reaction;
- if(!Number.isInteger(sender)||sender<1||typeof name!=='string'||name.length===0)return null;
+ if(!Number.isInteger(sender)||sender<1||typeof name!=='string'||name.trim().length===0)return null;
  const hero=Object.hasOwn(speakers.heroes,String(sender));
  if(!hero&&!speakers.npcs.includes(sender))return null;
  const key=hero?`Audio/Voice/Hero/${speakers.heroes[String(sender)]}/${name}`:`Audio/Voice/NPC/${name}`;

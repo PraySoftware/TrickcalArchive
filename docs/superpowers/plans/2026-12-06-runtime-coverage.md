@@ -24,12 +24,16 @@ Cancellation and history must not retain a prior event's audio/effects. Large ti
 
 ## Tasks
 
-- [ ] Record all native script capabilities used by the captured corpus and explicit remaining failures.
-- [ ] Independently test and implement script Reaction routing, including audio/lifecycle gates.
-- [ ] Independently test and implement missing native move instructions and repeat modes.
-- [ ] Independently test and implement native effect/filter/particle definitions and lifecycle.
-- [ ] Test and implement per-frame actor assets and shared CG bindings; reconnect recovered S1 resources to preparation.
-- [ ] Investigate and implement movie CG and special-event/nonstandard script routes from their original contracts.
-- [ ] Integrate adapters and extend preparation/admission capability checks without silent bypasses.
-- [ ] Prepare into a new private pack, run unit/asset/browser checks and inspect representative resulting scenes.
-- [ ] Review source changes, run publication audit and report actual implemented/prepared/verified coverage with outstanding unknowns.
+- [x] Record all native script capabilities used by the captured corpus and explicit remaining failures.
+- [x] Independently test and implement script Reaction routing, including audio/lifecycle gates.
+- [x] Independently test and implement missing native move instructions and repeat modes.
+- [x] Independently test and implement native effect/filter/particle definitions and lifecycle.
+- [x] Test and implement per-frame actor assets and shared CG bindings; reconnect recovered S1 resources to preparation.
+- [x] Investigate and implement movie CG and special-event/nonstandard script routes from their original contracts.
+- [x] Integrate adapters and extend preparation/admission capability checks without silent bypasses.
+- [x] Prepare into a new private pack, run unit/asset/browser checks and inspect representative resulting scenes.
+- [x] Review source changes, run publication audit and report actual implemented/prepared/verified coverage with outstanding unknowns.
+
+## Result
+
+2026-12-06: 2,656 candidates → 634 prepared → **628 admitted** / 43 rejected. Remaining rejects and unproven contracts are recorded in [RUNTIME_COVERAGE.md](../../RUNTIME_COVERAGE.md).

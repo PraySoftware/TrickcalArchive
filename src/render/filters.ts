@@ -75,8 +75,7 @@ function shape(source:Json,random:()=>number):{position:Vec;direction:Vec}{
   p=rotateEuler({x:p.x*scale.x,y:p.y*scale.y,z:p.z*scale.z},vec(source.m_Rotation));d=rotateEuler(d,vec(source.m_Rotation));
   const offset=vec(source.m_Position);p.x+=offset.x;p.y+=offset.y;p.z+=offset.z;return {position:p,direction:d};
 }
-function colorGradient(value:unknown,t:number,random:number):{r:number;g:number;b:number;a:number}{
-  const gradient=object(value),mode=number(gradient.minMaxState);
+function colorGradient(value:unknown,t:number,random:number):{r:number;g:number;b:number;a:number}{  const gradient=object(value),mode=number(gradient.minMaxState);
   const read=(v:unknown)=>{const c=object(v);return {r:number(c.r,1),g:number(c.g,1),b:number(c.b,1),a:number(c.a,1)};};
   const sample=(v:unknown)=>{
     const g=object(v),sampleTime=mode===4?random:t;const channel=(alpha:boolean)=>{
@@ -100,7 +99,7 @@ function maximumCurve(value:unknown){
   });};
   return Math.max(0,...bounds(c.maxCurve),...(mode===2?bounds(c.minCurve):[]))*number(c.scalar,1);
 }
-const supportedModules=new Set(['InitialModule','EmissionModule','ShapeModule','SizeModule','ColorModule','UVModule','VelocityModule','RotationModule','ForceModule','CustomDataModule']);
+const supportedModules=new Set(['InitialModule','EmissionModule','ShapeModule','SizeModule','ColorModule','UVModule','VelocityModule','RotationModule','RotationBySpeedModule','ForceModule','NoiseModule','CustomDataModule']);
 const supportedShaders=new Set(['Mobile/Particles/Alpha Blended','Mobile/Particles/Additive','Epidgames/Mobile/Particles/Alpha Blended','Epidgames/Mobile/Particles/Additive']);
 /** Reject the whole prefab rather than silently dropping an authored module. */
 export function validateParticleDefinition(definition:FilterDefinition):void {
@@ -134,6 +133,31 @@ function accelerationIntegral(value:unknown,end:number,random:number){
   const n=64,h=end/n;let sum=curve(c,0,random)*end;
   for(let i=1;i<n;i++)sum+=(i%2?4:2)*curve(c,i*h,random)*(end-i*h);return sum*h/3;
 }
+/** Seeded smooth lattice noise; source module controls are retained, Unity's kernel is not claimed. */
+function latticeNoise(x:number,y:number,z:number,seed:number):number{
+  const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z),fade=(t:number)=>t*t*t*(t*(t*6-15)+10),fx=fade(x-ix),fy=fade(y-iy),fz=fade(z-iz);
+  let sum=0;for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
+    let h=seed^Math.imul(ix+a,73856093)^Math.imul(iy+b,19349663)^Math.imul(iz+c,83492791);h=Math.imul(h^h>>>16,0x45d9f3b);h=Math.imul(h^h>>>16,0x45d9f3b);
+    sum+=(((h^h>>>16)>>>0)/4294967296*2-1)*(a?fx:1-fx)*(b?fy:1-fy)*(c?fz:1-fz);
+  }return sum;
+}
+function noiseOffset(position:Vec,module:Json,age:number,life:number,mix:number,seed:number):Vec{
+  const t=life>0&&Number.isFinite(life)?Math.min(1,age/life):0,f=number(module.frequency,1),
+    scroll=(module.scrollSpeed===undefined?0:curve(module.scrollSpeed,t,mix))*age,
+    octaves=Math.max(1,Math.min(4,number(module.octaves,1))),out={x:0,y:0,z:0};
+  for(const axis of ['x','y','z'] as const){
+    let value=0,a=1,scale=1;
+    for(let i=0;i<octaves;i++){
+      value+=a*latticeNoise(position.x*f*scale+scroll,position.y*f*scale,position.z*f*scale,seed^hash(axis));
+      a*=number(module.octaveMultiplier,.5);scale*=number(module.octaveScale,2);
+    }
+    if(module.remapEnabled)value=curve(axis==='x'?module.remap:module['remap'+axis.toUpperCase()],Math.max(0,Math.min(1,(value+1)/2)),mix);
+    const strength=curve(module.separateAxes&&axis!=='x'?module['strength'+axis.toUpperCase()]:module.strength,t,mix),
+      amount=module.positionAmount===undefined?1:curve(module.positionAmount,t,mix);
+    out[axis]=value*strength*amount/(module.damping&&f?f:1);
+  }
+  return out;
+}
 function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderTime:number):FilterParticle[]{
   const p=emitter.particle,initial=object(p.InitialModule),emission=object(p.EmissionModule),shapeModule=object(p.ShapeModule),velocity=object(p.VelocityModule),sizes=object(p.SizeModule);
   const duration=number(p.lengthInSec,1),speed=number(p.simulationSpeed,1),t=seconds*speed-curve(p.startDelay,0),maxLife=maximumCurve(initial.startLifetime);
@@ -164,7 +188,8 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
   for(const birth of births){
     if(result.length>=limit)break;
     const birthProgress=((birth.time%duration)+duration)%duration/duration;
-    const random=rng(seed^hash(emitter.objectKey)^Math.imul(birth.index+1,0x9e3779b1)),life=curve(initial.startLifetime,birthProgress,random()),age=t-birth.time;
+    const birthSeed=seed^hash(emitter.objectKey)^Math.imul(birth.index+1,0x9e3779b1);
+    const random=rng(birthSeed),life=curve(initial.startLifetime,birthProgress,random()),age=t-birth.time;
     if(age<0||age>=life)continue;const progress=Number.isFinite(life)?age/life:0,mix=random();
     const shaped=shape(shapeModule,random),startSpeed=curve(initial.startSpeed,birthProgress,random());
     const movement:Vec={x:shaped.direction.x*startSpeed,y:shaped.direction.y*startSpeed,z:shaped.direction.z*startSpeed};
@@ -178,7 +203,9 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
       displacement[axis]+=Number.isFinite(life)?accelerationIntegral(force[axis],progress,mix)*life*life:.5*curve(force[axis],0,mix)*age*age;
       movement[axis]+=Number.isFinite(life)?integral(force[axis],progress,mix)*life:curve(force[axis],0,mix)*age;
     }
-    const position=rotateQuaternion({x:shaped.position.x+displacement.x,y:shaped.position.y+displacement.y,z:shaped.position.z+displacement.z},emitter.transform.m_LocalRotation);
+    const basePosition:Vec={x:shaped.position.x+displacement.x,y:shaped.position.y+displacement.y,z:shaped.position.z+displacement.z};
+    const noise=object(p.NoiseModule),noiseVector=noise.enabled?noiseOffset(basePosition,noise,age,life,mix,birthSeed):{x:0,y:0,z:0};
+    const position=rotateQuaternion({x:basePosition.x+noiseVector.x,y:basePosition.y+noiseVector.y,z:basePosition.z+noiseVector.z},emitter.transform.m_LocalRotation);
     const direction=rotateQuaternion(movement,emitter.transform.m_LocalRotation),localPosition=vec(emitter.transform.m_AnchoredPosition??emitter.transform.m_LocalPosition);
     let width=curve(initial.startSize,birthProgress,random()),height=initial.size3D?curve(initial.startSizeY,birthProgress,random()):width;
     if(sizes.enabled){const x=curve(sizes.curve,progress,mix);width*=x;height*=sizes.separateAxes?curve(sizes.y,progress,mix):x;}
@@ -186,7 +213,14 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
     const r=emitter.renderer,stretched=r.m_RenderMode===1,pivot=vec(r.m_Pivot),originalHeight=height;
     if(stretched)height=height*number(r.m_LengthScale,1)+Math.hypot(direction.x,direction.y)*number(r.m_VelocityScale);
     const rotation=object(p.RotationModule),angular=rotation.enabled?(Number.isFinite(life)?integral(rotation.curve,progress,mix)*life:curve(rotation.curve,0,mix)*age):0;
-    const angle=stretched?-Math.atan2(direction.y,direction.x)+Math.PI/2:-curve(initial.startRotation,birthProgress,random())-angular;
+    const rotBySpeed=object(p.RotationBySpeedModule);
+    let bySpeed=0;
+    if(rotBySpeed.enabled){
+      const range=object(rotBySpeed.range),speed=Math.hypot(movement.x,movement.y,movement.z),
+        u=Math.max(0,Math.min(1,(speed-number(range.x))/(number(range.y,1)-number(range.x)||1)));
+      bySpeed=(rotBySpeed.separateAxes?curve(rotBySpeed.z??rotBySpeed.curve,u,mix):curve(rotBySpeed.curve,u,mix))*age;
+    }
+    const angle=stretched?-Math.atan2(direction.y,direction.x)+Math.PI/2:-curve(initial.startRotation,birthProgress,random())-angular-bySpeed;
     const uv=object(p.UVModule),columns=Math.max(1,number(uv.tilesX,1)),rows=Math.max(1,number(uv.tilesY,1)),total=number(uv.mode)===1?Math.max(1,emitter.sprites.length):columns*rows;
     const custom=object(p.CustomDataModule),customData=custom.enabled&&number(custom.mode0)===1?Array.from({length:4},(_,i)=>i<number(custom.vectorComponentCount0,4)?curve(custom['vector0_'+i],progress,mix):0) as [number,number,number,number]:undefined;
     const frameProgress=uv.enabled?curve(uv.frameOverTime,progress,mix)*number(uv.cycles,1)+curve(uv.startFrame,0,mix)/total:0,

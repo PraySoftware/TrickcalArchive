@@ -93,7 +93,10 @@ try{
  if(imageFailures.length)throw Error('Image decode failed; catalog was not replaced: '+JSON.stringify(imageFailures));
  const listed=storyDirectoryEpisodes(accepted);
  const admissionSnapshot=path.join(root,'audit/admitted-replays.json');
- if(!fs.existsSync(admissionSnapshot))write(admissionSnapshot,{...prepared,episodes:accepted});
+ // Preserve the pre-classification accepted list. Refresh it only for a new preparation;
+ // a classifier run must not overwrite the snapshot it restores from.
+ const previousSnapshot=fs.existsSync(admissionSnapshot)?read(admissionSnapshot):null;
+ if(!previousSnapshot||previousSnapshot.generatedAt!==prepared.generatedAt)write(admissionSnapshot,{...prepared,episodes:accepted});
  const listedIds=new Set(listed.map(e=>e.uid));
  const shortRows=accepted.filter(e=>!listedIds.has(e.uid)&&(Number(e.category)===105||e.kind==='interaction-short'));
  if(shortRows.length||!fs.existsSync(path.join(root,'data/short-dialogues.json')))write(path.join(root,'data/short-dialogues.json'),{version:1,generatedAt:new Date().toISOString(),episodes:shortRows,directoryListed:false});

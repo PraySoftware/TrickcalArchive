@@ -18,7 +18,7 @@ def build_script_reaction_speakers(heroes, npcs):
 
 def script_reaction_path(event, speakers):
     sender, name = event.get('Sender'), event.get('Reaction')
-    if not isinstance(sender, int) or sender < 1 or not isinstance(name, str) or not name:
+    if not isinstance(sender, int) or sender < 1 or not isinstance(name, str) or not name.strip():
         return None
     if str(sender) in speakers['heroes']:
         return 'Audio/Voice/Hero/' + speakers['heroes'][str(sender)] + '/' + name

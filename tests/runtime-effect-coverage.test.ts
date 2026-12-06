@@ -90,9 +90,25 @@ test('changing source force is integrated twice across normalized lifetime',()=>
   assert.ok(Math.abs(sampleFilterParticles(d,.5)[0].x-100/12)<1e-8);
 });
 
+test('source NoiseModule applies the authored frequency, strength and position amount',()=>{
+  const zero=fixture(),noisy=fixture();
+  const module={enabled:true,frequency:1,octaves:1,octaveMultiplier:.5,octaveScale:2,strength:constant(0),positionAmount:constant(1),damping:false,scrollSpeed:constant(0),remapEnabled:false};
+  zero.emitters[0].particle.NoiseModule=module;
+  noisy.emitters[0].particle.NoiseModule={...module,strength:constant(100)};
+  const a=sampleFilterParticles(zero,.25)[0],b=sampleFilterParticles(noisy,.25)[0];
+  assert.ok(Math.abs(b.x-a.x)>1e-6);assert.ok(Number.isFinite(b.x)&&Number.isFinite(b.y));
+});
+
+test('source RotationBySpeedModule integrates the authored speed range',()=>{
+  const d=fixture(),e=d.emitters[0];
+  (e.particle.InitialModule as Record<string,unknown>).startSpeed=constant(10);
+  e.particle.RotationBySpeedModule={enabled:true,range:{x:0,y:10},curve:constant(2)};
+  assert.equal(sampleFilterParticles(d,.25)[0].rotation,-.5);
+});
+
 test('unsupported source modules fail closed before returning an incomplete picture',()=>{
-  const d=fixture();d.emitters[0].particle.NoiseModule={enabled:true};
-  assert.throws(()=>sampleFilterParticles(d,.25),/NoiseModule/);
+  const d=fixture();d.emitters[0].particle.TrailModule={enabled:true};
+  assert.throws(()=>sampleFilterParticles(d,.25),/TrailModule/);
 });
 
 test('unknown source shaders fail closed even if their texture could be displayed',()=>{

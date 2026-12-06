@@ -18,6 +18,7 @@ class ScriptReactionExportTest(unittest.TestCase):
         self.assertEqual(m.script_reaction_path({'Sender': 20, 'Reaction': 'Line'}, speakers), 'Audio/Voice/NPC/Line')
         self.assertIsNone(m.script_reaction_path({'Sender': 0, 'Reaction': 'Line'}, speakers))
         self.assertIsNone(m.script_reaction_path({'Sender': 30, 'Reaction': 'Line'}, speakers))
+        self.assertIsNone(m.script_reaction_path({'Sender': 10, 'Reaction': '   '}, speakers))
 
     def test_exact_language_and_category_reject_name_aliases_and_ambiguous_objects(self):
         prefix = 'assets/02.resources/addressableresources/'
