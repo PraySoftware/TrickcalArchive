@@ -25,7 +25,7 @@ export interface FilterEmitter {
   canvasTransform?:{a:number;b:number;c:number;d:number;tx:number;ty:number};
 }
 export interface FilterParticle {
-  emitterPath:string;textureUrl:string;x:number;y:number;width:number;height:number;rotation:number;
+  id:string;emitterPath:string;textureUrl:string;x:number;y:number;width:number;height:number;rotation:number;
   anchorX:number;anchorY:number;color:number;alpha:number;blend:'normal'|'add';
   textureFrame?:{x:number;y:number;width:number;height:number};
   mesh?:{positions:number[];uvs:number[];indices:number[]};
@@ -102,7 +102,7 @@ function maximumCurve(value:unknown){
   });};
   return Math.max(0,...bounds(c.maxCurve),...(mode===2?bounds(c.minCurve):[]))*number(c.scalar,1);
 }
-const supportedModules=new Set(['InitialModule','EmissionModule','ShapeModule','SizeModule','ColorModule','UVModule','VelocityModule','RotationModule','RotationBySpeedModule','ForceModule','NoiseModule','ClampVelocityModule','CustomDataModule']);
+const supportedModules=new Set(['InitialModule','EmissionModule','ShapeModule','SizeModule','ColorModule','UVModule','VelocityModule','RotationModule','RotationBySpeedModule','ForceModule','NoiseModule','ClampVelocityModule','TrailModule','CustomDataModule']);
 const supportedShaders=new Set(['Mobile/Particles/Alpha Blended','Mobile/Particles/Additive','Epidgames/Mobile/Particles/Alpha Blended','Epidgames/Mobile/Particles/Additive','Shader Graphs/FX_TEX_Tint']);
 /** Reject the whole prefab rather than silently dropping an authored module. */
 export function validateParticleDefinition(definition:FilterDefinition):void {
@@ -264,7 +264,7 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
     const frameProgress=uv.enabled?curve(uv.frameOverTime,progress,mix)*number(uv.cycles,1)+curve(uv.startFrame,0,mix)/total:0,
       frame=Math.min(total-1,Math.floor(((frameProgress%1)+1)%1*total)),textureFrame=uv.enabled&&number(uv.mode)===0?{x:frame%columns/columns,y:(singleRow?number(uv.rowIndex,0):Math.floor(frame/columns))/rows,width:1/columns,height:1/rows}:undefined;
     const channel=(a:number,b:number)=>Math.round(Math.max(0,Math.min(1,a*b))*255);
-    result.push({emitterPath:emitter.path,textureUrl:uv.enabled&&number(uv.mode)===1?emitter.sprites[frame]?.url??'':emitter.material.textureUrl??emitter.sprites[0]?.url??'',textureFrame,canvasTransform:emitter.canvasTransform,
+    result.push({id:emitter.path+'#'+birth.time.toFixed(6)+'#'+birth.index,emitterPath:emitter.path,textureUrl:uv.enabled&&number(uv.mode)===1?emitter.sprites[frame]?.url??'':emitter.material.textureUrl??emitter.sprites[0]?.url??'',textureFrame,canvasTransform:emitter.canvasTransform,
       x:meshParticle?0:(position.x+localPosition.x)*pixel,y:meshParticle?0:-(position.y+localPosition.y)*pixel,width:Math.abs(width*pixel),height:Math.abs(height*pixel),rotation:angle,
       anchorX:.5-number(pivot.x),anchorY:.5-number(pivot.y)*(height?originalHeight/height:1),color:(channel(initialColor.r,overLife.r)<<16)|(channel(initialColor.g,overLife.g)<<8)|channel(initialColor.b,overLife.b),
       alpha:Math.max(0,Math.min(1,initialColor.a*overLife.a)),blend:number(object(emitter.material.blend.destBlend).val)===1?'add':'normal',mesh:meshParticle,
@@ -294,13 +294,47 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
   const urls=[...new Set(definition.emitters.flatMap(e=>[...e.sprites.map(s=>s.url),...(e.material.textureUrl?[e.material.textureUrl]:[])]))],textures=new Map<string,Texture>(),frames=new Map<string,Texture>();
   await Promise.all(urls.map(async url=>textures.set(url,await Assets.load<Texture>(url))));
   const view=new Container();view.eventMode='none';const sprites:(Sprite|NativeParticleMesh|SimpleMesh)[]=[];let elapsed=0,shaderElapsed=0,ending=false;
+  const trailConfig=new Map<string,Json>();for(const e of definition.emitters){const t=object(e.particle.TrailModule);if(t.enabled)trailConfig.set(e.path,t);}
+  const trailHistory=new Map<string,{x:number;y:number;width:number;color:number;alpha:number;time:number}[]>(),trails=new Map<string,SimpleMesh>();
+  const TRAIL_POINTS=12,trailUV=new Float32Array(TRAIL_POINTS*2*2),trailIndices=new Uint16Array((TRAIL_POINTS-1)*6);
+  for(let i=0;i<TRAIL_POINTS;i++){const u=i/(TRAIL_POINTS-1);trailUV[i*4]=u;trailUV[i*4+1]=1;trailUV[i*4+2]=u;trailUV[i*4+3]=0;}
+  for(let i=0;i<TRAIL_POINTS-1;i++){const a=i*2,b=a+1,c=a+2,d=a+3,at=i*6;trailIndices[at]=a;trailIndices[at+1]=b;trailIndices[at+2]=c;trailIndices[at+3]=b;trailIndices[at+4]=d;trailIndices[at+5]=c;}
+  let lastElapsed=0;
   const canvas=(target:Container,p:FilterParticle)=>{if(p.canvasTransform)applyParticleCanvasTransform(target,p.canvasTransform);};
+  const renderTrail=(p:FilterParticle,config:Json,points:{x:number;y:number;width:number;color:number;alpha:number;time:number}[],texture:Texture)=>{
+    const count=Math.min(TRAIL_POINTS,points.length);let mesh=trails.get(p.id);
+    if(count<2){if(mesh)mesh.visible=false;return;}
+    const positions=new Float32Array(TRAIL_POINTS*2*2);
+    for(let i=0;i<TRAIL_POINTS;i++){
+      const q=points[Math.min(i,count-1)],prev=points[Math.max(0,Math.min(count-1,i-1))],next=points[Math.min(count-1,i+1)],
+        dx=next.x-prev.x,dy=next.y-prev.y,length=Math.hypot(dx,dy)||1,nx=-dy/length,ny=dx/length,
+        u=i/(TRAIL_POINTS-1),w=Math.max(0,q.width*(config.widthOverTrail===undefined?1:curve(config.widthOverTrail,u,.5)));
+      positions[i*4]=q.x+nx*w/2;positions[i*4+1]=q.y+ny*w/2;positions[i*4+2]=q.x-nx*w/2;positions[i*4+3]=q.y-ny*w/2;
+    }
+    if(!mesh){mesh=new SimpleMesh(texture,positions,trailUV,trailIndices,DRAW_MODES.TRIANGLES);mesh.eventMode='none';trails.set(p.id,mesh);view.addChild(mesh);}
+    else{mesh.vertices=positions;mesh.texture=texture;}
+    mesh.visible=true;mesh.tint=p.color;mesh.alpha=p.alpha*.7;mesh.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;canvas(mesh,p);
+  };
   const render=()=>{
     const particles=sampleFilterParticles(definition,elapsed,ending?'End':undefined,shaderElapsed);
+    if(elapsed<lastElapsed){trailHistory.clear();for(const mesh of trails.values())mesh.visible=false;}lastElapsed=elapsed;
+    const alive=new Set<string>();
     for(let i=0;i<Math.max(particles.length,sprites.length);i++){
       const p=particles[i];let sprite:Sprite|NativeParticleMesh|SimpleMesh|undefined=sprites[i];if(!p){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
       let texture=textures.get(p.textureUrl);if(!texture)throw new Error('Original filter texture unavailable: '+p.textureUrl);
       if(p.textureFrame){const f=p.textureFrame,key=p.textureUrl+':'+[f.x,f.y,f.width,f.height].join(',');let cropped=frames.get(key);if(!cropped){cropped=new Texture(texture.baseTexture,new Rectangle(f.x*texture.width,f.y*texture.height,f.width*texture.width,f.height*texture.height));frames.set(key,cropped);}texture=cropped;}
+      const trail=trailConfig.get(p.emitterPath);
+      if(trail){
+        const center=p.mesh?{x:p.mesh.positions.filter((_,i)=>i%2===0).reduce((a,b)=>a+b,0)/Math.max(1,p.mesh.positions.length/2),y:p.mesh.positions.filter((_,i)=>i%2===1).reduce((a,b)=>a+b,0)/Math.max(1,p.mesh.positions.length/2)}:{x:p.x,y:p.y},
+          points=trailHistory.get(p.id)??[];
+        points.push({...center,width:p.width,color:p.color,alpha:p.alpha,time:elapsed});
+        const lifetime=trail.lifetime===undefined?1:Math.max(.01,curve(trail.lifetime,0,.5));
+        while(points.length>2&&elapsed-points[0].time>lifetime)points.shift();
+        if(points.length>TRAIL_POINTS)points.splice(0,points.length-TRAIL_POINTS);
+        trailHistory.set(p.id,points);alive.add(p.id);renderTrail(p,trail,points,texture);
+      }else if(trails.has(p.id)){
+        trails.get(p.id)!.destroy({texture:false,baseTexture:false});trails.delete(p.id);trailHistory.delete(p.id);
+      }
       if(p.mesh){
         if(sprite&&!(sprite instanceof SimpleMesh)){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});sprite=undefined;}
         if(!sprite){sprite=new SimpleMesh(texture,new Float32Array(p.mesh.positions),new Float32Array(p.mesh.uvs),new Uint16Array(p.mesh.indices),DRAW_MODES.TRIANGLES);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;}
@@ -320,9 +354,10 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
       sprite.rotation=p.rotation;sprite.tint=p.color;sprite.alpha=p.alpha;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
     }
+    for(const [id,mesh] of trails)if(!alive.has(id)){mesh.destroy({texture:false,baseTexture:false});trails.delete(id);trailHistory.delete(id);}
   };
   render();return {view,update:dt=>{elapsed+=dt;shaderElapsed+=dt;render();},end:()=>{ending=true;elapsed=0;render();return Math.max(definition.phaseDurations.End??0,...definition.emitters.filter(e=>e.phase==='End').map(e=>maximumCurve(object(e.particle.InitialModule).startLifetime)));},
-    dispose:()=>{for(const sprite of sprites){if(!sprite)continue;if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}view.destroy({children:true,texture:false,baseTexture:false});for(const frame of frames.values())frame.destroy(false);}};
+    dispose:()=>{for(const sprite of sprites){if(!sprite)continue;if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}for(const mesh of trails.values())mesh.destroy({texture:false,baseTexture:false});trails.clear();trailHistory.clear();view.destroy({children:true,texture:false,baseTexture:false});for(const frame of frames.values())frame.destroy(false);}};
 }
 function colorPlayback(color:{color:number;alpha:number}):FilterPlayback {
   const sprite=new Sprite(Texture.WHITE);sprite.anchor.set(.5);sprite.tint=color.color;sprite.alpha=color.alpha;sprite.eventMode='none';

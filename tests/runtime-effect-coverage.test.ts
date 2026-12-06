@@ -119,9 +119,14 @@ test('FX_TEX_Tint is accepted as the original plain tint shader',()=>{
   assert.doesNotThrow(()=>sampleFilterParticles(d,.25));
 });
 
-test('unsupported source modules fail closed before returning an incomplete picture',()=>{
+test('TrailModule is accepted for the playback ribbon instead of being dropped',()=>{
   const d=fixture();d.emitters[0].particle.TrailModule={enabled:true};
-  assert.throws(()=>sampleFilterParticles(d,.25),/TrailModule/);
+  assert.doesNotThrow(()=>sampleFilterParticles(d,.25));
+});
+
+test('unsupported source modules fail closed before returning an incomplete picture',()=>{
+  const d=fixture();d.emitters[0].particle.SubModule={enabled:true};
+  assert.throws(()=>sampleFilterParticles(d,.25),/SubModule/);
 });
 
 test('unknown source shaders fail closed even if their texture could be displayed',()=>{
