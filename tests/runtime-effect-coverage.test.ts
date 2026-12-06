@@ -156,7 +156,7 @@ test('native dissolve receives authored CustomData0 curves independently from pa
 });
 
 test('effect factories admit original UI prefabs beyond Cartoon Boom and preserve loop lifetime',async()=>{
-  let disposed=0;const view=new Container();const layer=new EffectLayer({manifest:{actors:{}},emoticonTable:{},effectTable:{'1':{Uid:1,EffectType:'Cartoon_Focus_1',EffectLoop:true}},
+  let disposed=0;const view=new Container();const layer=new EffectLayer({manifest:{actors:{}},emoticonTable:{},effectTable:{'1':{Uid:1,EffectType:'Explosion_1',EffectLoop:true}},
     createParticle:async()=>({view,duration:1,update:()=>{},dispose:()=>{disposed++;view.destroy();}})});
   layer.enter({Uid:1,EffectUid:[1]},1);await layer.ready;layer.tick(20);
   assert.equal(layer.children.length,1);assert.equal(disposed,0);assert.deepEqual(layer.getDiagnostics(),[]);
