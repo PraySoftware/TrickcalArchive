@@ -358,7 +358,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
         sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;
       }
       sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);
-      if(focus){const thickness=.30+(i%4)*.06,width=window.innerWidth||1440,height=window.innerHeight||810,center=view.toLocal({x:width*.5,y:height*.5});sprite.width=Math.max(1,p.width*thickness);sprite.height=Math.max(2000,p.height*20);sprite.alpha=p.alpha*.85;sprite.anchor.set(.5,.5);sprite.position.set(center.x,center.y);sprite.rotation=p.rotation;}
+      if(focus){const thickness=.30+(i%4)*.06,W=window.innerWidth||1440,H=window.innerHeight||810,cx=W*.5,cy=H*.5,angle=p.rotation,dx=Math.cos(angle),dy=Math.sin(angle),rx=W*.36,ry=H*.40,inner=1/Math.sqrt((dx/rx)**2+(dy/ry)**2),border=Math.min(Math.abs(dx)<1e-6?Infinity:Math.abs(cx/dx),Math.abs(dy)<1e-6?Infinity:Math.abs(cy/dy)),a=view.toLocal({x:cx+dx*border,y:cy+dy*border}),b=view.toLocal({x:cx+dx*inner,y:cy+dy*inner}),lx=b.x-a.x,ly=b.y-a.y;if(border<=inner){sprite.visible=false;continue;}sprite.width=Math.max(1,p.width*thickness);sprite.height=Math.hypot(lx,ly);sprite.alpha=p.alpha*.85;sprite.anchor.set(.5,.5);sprite.position.set((a.x+b.x)*.5,(a.y+b.y)*.5);sprite.rotation=Math.atan2(ly,lx)-Math.PI/2;}
       else{sprite.width=p.width;sprite.height=p.height;sprite.alpha=p.alpha;}
       sprite.rotation=p.rotation;sprite.tint=p.color;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
@@ -431,6 +431,8 @@ export class FilterLayer extends Container {
   getDiagnostics():readonly FilterDiagnostic[]{return this.diagnostics.map(d=>({...d}));}
   override destroy(options?:boolean|IDestroyOptions){if(this.dead)return;this.dead=true;this.clear();super.destroy(options);}
 }
+
+
 
 
 
