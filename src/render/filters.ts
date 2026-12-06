@@ -319,8 +319,14 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
     const particles=sampleFilterParticles(definition,elapsed,ending?'End':undefined,shaderElapsed);
     if(elapsed<lastElapsed){trailHistory.clear();for(const mesh of trails.values())mesh.visible=false;}lastElapsed=elapsed;
     const alive=new Set<string>();
+    let focusCount=0;
     for(let i=0;i<Math.max(particles.length,sprites.length);i++){
       const p=particles[i];let sprite:Sprite|NativeParticleMesh|SimpleMesh|undefined=sprites[i];if(!p){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
+      // The source Focus prefab emits many stretched billboards; native UI shows
+      // only a few thin rays. Keep a bounded, thin visual projection.
+      const focus=p.emitterPath.includes('Cartoon_Focus_1');
+      if(focus&&focusCount>=5){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
+      if(focus)focusCount++;
       let texture=textures.get(p.textureUrl);if(!texture)throw new Error('Original filter texture unavailable: '+p.textureUrl);
       if(p.textureFrame){const f=p.textureFrame,key=p.textureUrl+':'+[f.x,f.y,f.width,f.height].join(',');let cropped=frames.get(key);if(!cropped){cropped=new Texture(texture.baseTexture,new Rectangle(f.x*texture.width,f.y*texture.height,f.width*texture.width,f.height*texture.height));frames.set(key,cropped);}texture=cropped;}
       const trail=trailConfig.get(p.emitterPath);
@@ -350,8 +356,10 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
         if(sprite){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}
         sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;
       }
-      sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);sprite.width=p.width;sprite.height=p.height;
-      sprite.rotation=p.rotation;sprite.tint=p.color;sprite.alpha=p.alpha;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
+      sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);
+      if(focus){sprite.width=Math.max(1,p.width*.1);sprite.height=p.height*2.5;sprite.alpha=p.alpha*.8;}
+      else{sprite.width=p.width;sprite.height=p.height;sprite.alpha=p.alpha;}
+      sprite.rotation=p.rotation;sprite.tint=p.color;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
     }
     for(const [id,mesh] of trails)if(!alive.has(id)){mesh.destroy({texture:false,baseTexture:false});trails.delete(id);trailHistory.delete(id);}
@@ -422,3 +430,4 @@ export class FilterLayer extends Container {
   getDiagnostics():readonly FilterDiagnostic[]{return this.diagnostics.map(d=>({...d}));}
   override destroy(options?:boolean|IDestroyOptions){if(this.dead)return;this.dead=true;this.clear();super.destroy(options);}
 }
+
