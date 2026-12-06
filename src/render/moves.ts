@@ -684,6 +684,9 @@ function builtin(
     const direction = channel.flip ? -1 : 1;
     make(1, [-3000 * direction - bx], 0, 0);
     make(1, [3000 * direction - bx], d(1.5), 0);
+  } else if (key === "OutSideLeft") {
+    // MC_OutSideLeft mode 1 sets the native ±3000 side position immediately.
+    make(1, [(channel.flip ? 3000 : -3000) - bx], 0, 0);
   } else if (key === "BouncyMove") {
     const leg = d(1) / 4;
     for (let i = 0; i < 4; i++) {

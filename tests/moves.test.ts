@@ -485,3 +485,18 @@ test("missing optional skeleton color target reports a diagnostic while movement
     a.timeline.getDiagnostics().some((d) => d.kind === "missing-actor-color"),
   );
 });
+test("OutSideLeft uses the native ±3000 instant side position", () => {
+  const a = harness({});
+  a.timeline.start(0, [{ key: "OutSideLeft", flip: false }]);
+  a.timeline.tick(0);
+  assert.ok(a.node.x <= -2999);
+  assert.equal(
+    a.timeline.getDiagnostics().filter((d) => d.kind === "unknown-move-key")
+      .length,
+    0,
+  );
+  const b = harness({});
+  b.timeline.start(0, [{ key: "OutSideLeft", flip: true }]);
+  b.timeline.tick(0);
+  assert.ok(b.node.x >= 2999);
+});

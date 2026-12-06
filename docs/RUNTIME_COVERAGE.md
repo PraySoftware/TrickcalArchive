@@ -18,18 +18,17 @@
 - 研究输入：`TrickcalRevive`（1.7.0 剧情表、资源 SQLite、Spine manifest、`main_story_recovery/s1`）。
 - 私有资源包：`TrickcalStoryteller-runtime-resources`。
 - 本轮准备：2,656 候选 → **651 已准备** / 20 准备拒绝 / 1,985 排除（非剧情目录）。
-- 浏览器全量准入：219 个唯一 Spine 资产解码，**648 通过** / 23 拒绝（20 准备拒绝 + 3 真实解码/能力检查）。
-- 目录：648 段、12 个分类；`excludedFromStoryDirectory=0`。
+- 浏览器全量准入：219 个唯一 Spine 资产解码，**649 通过** / 22 拒绝（20 准备拒绝 + 2 真实解码/能力检查）。
+- 目录：649 段、12 个分类；`excludedFromStoryDirectory=0`。
 - 报告文件：`audit/verification.json`、`audit/files-sha256.json`、`audit/admitted-replays.json`、`data/test-catalog.json`。
 
-## 剩余拒绝（23）
+## 剩余拒绝（22）
 
 | 原因 | 数量 | 处理 |
 |---|---|---|
 | 源音频缺失 | 15 | Ner/Velvet/Butter/Ed/Renewa 等源文件不存在，保持拒绝 |
 | 特效无转换 runtime | 5 | `FX_RimChaos`/`FX_Lion` 的 Smoothstep 溶解、`FX_KommySwim` 的 URP Unlit shader、`FX_Augment_29`/`FX_Naia` 的 SubModule |
 | 缺移动动画 | 1 | `Serious_4` 不在对应骨骼 |
-| 未知移动键 | 1 | `OutSideLeft` 原生函数 0x799e98c 仅导出到 opaque helper，未恢复可执行合同 |
 | Spine 解码 | 1 | `BOdy` 区域在 atlas 中缺失（源资产内部不一致） |
 
 ## 本轮修复
@@ -41,16 +40,17 @@
 - 战斗投影：`DialogueEffectBase.SetData` RVA0x79a2d48 对 `EffectResourceType=2` 应用 `EffectScale*100`，`effects.ts` 已有该乘数；导出器现在把 prefab 祖先 scale/position 写入 runtime definition，并标记 `nativeProjection.verified`，恢复 10 段 `FX_Rude` 剧情。3D 倾斜和全局 canvas scale 仍按限制记录。
 - Mesh：导出 `ParticleSystemRenderer.m_Mesh` 的顶点/UV/三角形，支持 Unity 内置 quad，补上 3D RotationModule、gravity 和单行 UV 动画；`1st_Aniversary` 与 Mesh 战斗特效已能通过定义校验。
 - Trail：按 `TrailModule` 的 lifetime 保留 12 个历史位置，生成 `SimpleMesh` ribbon；宽度使用 `widthOverTrail`，颜色沿用粒子颜色并乘 0.7 alpha，**未实现 `colorOverTrail` 渐变**，也未做逐像素原机对照。`Confetti_1` 的 7 段因此恢复准入，但该颜色差异是已知限制。
+- OutSideLeft：`MC_OutSideLeft` 的 channel-1 分支从 0x2a5788c/0x2a579bc 读取原生 ±3000 位置并立即设置；内置移动现在直接映射该合同，恢复 116004001。
 - 效果加载：`EffectLayer` 现在优先使用 entry manifest 的 `effectResources` URL，不再把所有非内置 effect 误报为“无 runtime definition”。
 - 怪物皮肤：类型 4/5 属于 `IsBattleStanding`，没有 `AllSkinInfo` 默认行时使用骨骼自带的 `Skin_None`，恢复 101003002/003/005 三段。
 - 准入快照：`admitted-replays.json` 只在新一轮准备时刷新，分类脚本不会覆盖它。
 
 ## 验证
 
-- `npm test`：356 通过。
+- `npm test`：357 通过。
 - `python -B -m unittest discover -s tests -p "test_*.py"`：50 通过（1 skip）。
 - `npm run build`：通过。
-- `npm run verify:site -- --pack … --url http://127.0.0.1:5194/trickcal/`：`ADMITTED {"candidates":2656,"accepted":648,"rejected":23,"resourceAccepted":648,"excludedFromStoryDirectory":0}`。
+- `npm run verify:site -- --pack … --url http://127.0.0.1:5194/trickcal/`：`ADMITTED {"candidates":2656,"accepted":649,"rejected":22,"resourceAccepted":649,"excludedFromStoryDirectory":0}`。
 - 独立浏览器抽查：10 段（101/104/107/114/116 各首尾），0 pageerror、0 HTTP ≥400、0 not-ready；截图在 `TrickcalArchive-release-tools/output/runtime-browser-recheck/`。
 
 ## 仍未证明
