@@ -49,7 +49,7 @@
 - Trail：按 `TrailModule` 的 lifetime 保留 12 个历史位置，生成 `SimpleMesh` ribbon；宽度使用 `widthOverTrail`，颜色沿用粒子颜色并乘 0.7 alpha，**未实现 `colorOverTrail` 渐变**，也未做逐像素原机对照。`Confetti_1` 的 7 段因此恢复准入，但该颜色差异是已知限制。
 - OutSideLeft：`MC_OutSideLeft` 的 channel-1 分支从 0x2a5788c/0x2a579bc 读取原生 ±3000 位置并立即设置；内置移动现在直接映射该合同，恢复 116004001。
 - UI 特效缩放：UI prefab emitter 的 `pixelScale=100`；`Cartoon_Focus_*` 速度线按 0.25 父级缩放，其它 UI 特效（含 `Cartoon_Boom_1` 敲头冲击）保持 authored scale。战斗 `EffectResourceType=2` 仍乘 100。
-- Focus 速度线：源 prefab 每秒发射 45/30 条 stretched billboard，原生 UI 实际只显示少量细射线；当前渲染器限制可见数量为 7，线宽在 5%–14% 之间变化，并把每条线从中心椭圆（约 650×450 局部单位）边界向外绘制，避免所有线穿过脸部。中心是几何留空，不是真正逐像素羽化。
+- Focus 速度线：源 prefab 每秒发射 45/30 条 stretched billboard，原生 UI 实际只显示少量细射线；当前渲染器限制可见数量为 7，线宽在 5%–14% 之间变化，并把每条线从中心椭圆（约 2000×1100 局部单位）的 Graphics hole 遮罩，线宽在 12%–24% 之间变化。遮罩是硬边椭圆，不是真正逐像素羽化。
 - 互动语音：`prepare_interactions.py` 不再只选六名 standing 角色，改为全部可解析 reaction 组；补上 Kommy/Butter 等角色的精确语音路径。
 - 便装：`prepare_costumes.py` 为 131 个 hero/NPC 单位导出 catalog；`prepare-test-site.py` 不再用空 stub 覆盖真实 outfits，并递归复制 catalog 引用的 actor/portrait/audio/effect 媒体。缺失的非默认 standing 或效果按 `missingOutfits`/`missingEffects` 显式记录。
 - 效果加载：`EffectLayer` 现在优先使用 entry manifest 的 `effectResources` URL，不再把所有非内置 effect 误报为“无 runtime definition”。
@@ -70,4 +70,5 @@
 - Unity Noise 内核、粒子 RNG 与 `OutSideLeft` 的完整原生实现未逐字节恢复。
 - 源音频缺失、Spine atlas 区域冲突属于原始资源/导出问题，不能通过替代资源修复。
 - 本记录是自动兼容性/准入结果，不是全部 628 段逐句逐帧与原机对照。
+
 
