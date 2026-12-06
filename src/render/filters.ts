@@ -1,5 +1,5 @@
 import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
-import {Assets,BLEND_MODES,Container,DRAW_MODES,Sprite,SimpleMesh,Texture,Rectangle,Matrix,type IDestroyOptions} from 'pixi.js';
+import {Assets,BLEND_MODES,Container,DRAW_MODES,Filter,Sprite,SimpleMesh,Texture,Rectangle,Matrix,type IDestroyOptions} from 'pixi.js';
 import {evaluateUnityCurve,type UnityMinMaxCurve} from './effects.ts';
 import {createNativeParticleMesh,type NativeParticleMesh} from './native-particle-material.ts';
 
@@ -104,6 +104,15 @@ function maximumCurve(value:unknown){
 }
 const supportedModules=new Set(['InitialModule','EmissionModule','ShapeModule','SizeModule','ColorModule','UVModule','VelocityModule','RotationModule','RotationBySpeedModule','ForceModule','NoiseModule','ClampVelocityModule','TrailModule','CustomDataModule']);
 const supportedShaders=new Set(['Mobile/Particles/Alpha Blended','Mobile/Particles/Additive','Epidgames/Mobile/Particles/Alpha Blended','Epidgames/Mobile/Particles/Additive','Shader Graphs/FX_TEX_Tint']);
+const FOCUS_MASK_FRAGMENT=`
+varying vec2 vTextureCoord;
+uniform sampler2D uSampler;
+void main(){
+  vec4 color=texture2D(uSampler,vTextureCoord);
+  vec2 distance=(vTextureCoord-vec2(0.5))/vec2(0.24,0.16);
+  float edge=smoothstep(0.8,1.2,length(distance));
+  gl_FragColor=color*vec4(1.0,1.0,1.0,edge);
+}`;
 /** Reject the whole prefab rather than silently dropping an authored module. */
 export function validateParticleDefinition(definition:FilterDefinition):void {
   if(definition.nativeProjection&&!definition.nativeProjection.verified)throw new Error(definition.id+': '+definition.nativeProjection.reason);
@@ -293,7 +302,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
   validateParticleDefinition(definition);
   const urls=[...new Set(definition.emitters.flatMap(e=>[...e.sprites.map(s=>s.url),...(e.material.textureUrl?[e.material.textureUrl]:[])]))],textures=new Map<string,Texture>(),frames=new Map<string,Texture>();
   await Promise.all(urls.map(async url=>textures.set(url,await Assets.load<Texture>(url))));
-  const view=new Container();view.eventMode='none';const sprites:(Sprite|NativeParticleMesh|SimpleMesh)[]=[];let elapsed=0,shaderElapsed=0,ending=false;
+  const view=new Container();view.eventMode='none';const sprites:(Sprite|NativeParticleMesh|SimpleMesh)[]=[];const focusMask=definition.id.includes('Cartoon_Focus_1')?new Filter(undefined,FOCUS_MASK_FRAGMENT,{uEllipse:[0,0,1,1],uFeather:.35}):undefined;if(focusMask)view.filters=[focusMask];let elapsed=0,shaderElapsed=0,ending=false;
   const trailConfig=new Map<string,Json>();for(const e of definition.emitters){const t=object(e.particle.TrailModule);if(t.enabled)trailConfig.set(e.path,t);}
   const trailHistory=new Map<string,{x:number;y:number;width:number;color:number;alpha:number;time:number}[]>(),trails=new Map<string,SimpleMesh>();
   const TRAIL_POINTS=12,trailUV=new Float32Array(TRAIL_POINTS*2*2),trailIndices=new Uint16Array((TRAIL_POINTS-1)*6);
@@ -325,7 +334,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
       // The source Focus prefab emits many stretched billboards; native UI shows
       // only a few thin rays. Keep a bounded, thin visual projection.
       const focus=p.emitterPath.includes('Cartoon_Focus_1');
-      if(focus&&focusCount>=5){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
+      if(focus&&focusCount>=7){if(sprite)('view' in sprite?sprite.view:sprite).visible=false;continue;}
       if(focus)focusCount++;
       let texture=textures.get(p.textureUrl);if(!texture)throw new Error('Original filter texture unavailable: '+p.textureUrl);
       if(p.textureFrame){const f=p.textureFrame,key=p.textureUrl+':'+[f.x,f.y,f.width,f.height].join(',');let cropped=frames.get(key);if(!cropped){cropped=new Texture(texture.baseTexture,new Rectangle(f.x*texture.width,f.y*texture.height,f.width*texture.width,f.height*texture.height));frames.set(key,cropped);}texture=cropped;}
@@ -357,14 +366,14 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
         sprite=new Sprite(texture);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;
       }
       sprite.visible=true;sprite.texture=texture;sprite.scale.set(1);sprite.skew.set(0);sprite.position.set(p.x,p.y);sprite.anchor.set(p.anchorX,p.anchorY);
-      if(focus){sprite.width=Math.max(1,p.width*.1);sprite.height=p.height*2.5;sprite.alpha=p.alpha*.8;}
+      if(focus){const thickness=.05+(i%4)*.03;sprite.width=Math.max(1,p.width*thickness);sprite.height=p.height*2.5;sprite.alpha=p.alpha*.85;}
       else{sprite.width=p.width;sprite.height=p.height;sprite.alpha=p.alpha;}
       sprite.rotation=p.rotation;sprite.tint=p.color;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;
       canvas(sprite,p);
     }
     for(const [id,mesh] of trails)if(!alive.has(id)){mesh.destroy({texture:false,baseTexture:false});trails.delete(id);trailHistory.delete(id);}
   };
-  render();return {view,update:dt=>{elapsed+=dt;shaderElapsed+=dt;render();},end:()=>{ending=true;elapsed=0;render();return Math.max(definition.phaseDurations.End??0,...definition.emitters.filter(e=>e.phase==='End').map(e=>maximumCurve(object(e.particle.InitialModule).startLifetime)));},
+  render();return {view,update:dt=>{elapsed+=dt;shaderElapsed+=dt;if(focusMask&&typeof window!=='undefined'){const origin=view.getGlobalPosition(),width=window.innerWidth||1440,height=window.innerHeight||810;focusMask.uniforms.uEllipse=[origin.x,origin.y,width*.06,height*.09];}render();},end:()=>{ending=true;elapsed=0;render();return Math.max(definition.phaseDurations.End??0,...definition.emitters.filter(e=>e.phase==='End').map(e=>maximumCurve(object(e.particle.InitialModule).startLifetime)));},
     dispose:()=>{for(const sprite of sprites){if(!sprite)continue;if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}for(const mesh of trails.values())mesh.destroy({texture:false,baseTexture:false});trails.clear();trailHistory.clear();view.destroy({children:true,texture:false,baseTexture:false});for(const frame of frames.values())frame.destroy(false);}};
 }
 function colorPlayback(color:{color:number;alpha:number}):FilterPlayback {
@@ -430,4 +439,6 @@ export class FilterLayer extends Container {
   getDiagnostics():readonly FilterDiagnostic[]{return this.diagnostics.map(d=>({...d}));}
   override destroy(options?:boolean|IDestroyOptions){if(this.dead)return;this.dead=true;this.clear();super.destroy(options);}
 }
+
+
 
