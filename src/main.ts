@@ -5,7 +5,7 @@ import {StoryPlayer,buildEpisode,type ChapterData} from './engine/story.ts';
 import {AudioDirector} from './engine/audio.ts';
 import {dialogueVoiceKey} from './engine/dialogue-voice.ts';
 import {nativeChannelGains} from './engine/audio-mix.ts';
-import {LanguageSettings,LANGUAGE_STORAGE_KEY,uiStrings,languageFontFallback,textLanguages,type TextLanguage,type VoiceLanguage} from './engine/languages.ts';
+import {LanguageSettings,LANGUAGE_STORAGE_KEY,uiStrings,languageFontFallback,normalizeLocale,textLanguages,type TextLanguage,type VoiceLanguage} from './engine/languages.ts';
 import {BrowserResources} from './engine/browser-resources.ts';
 import {collectReplayResources,ResourcePreparation,resourceURLs} from './engine/resource-loading.ts';
 import {CostumeSettings,type CostumeCatalog,type Costume} from './engine/costumes.ts';
@@ -76,7 +76,7 @@ Object.assign(languages.value,launch.languages);
 const localeCache=new Map<TextLanguage,Promise<Record<string,string>>>();
 let storyFonts:TmpFontFile;
 function loadLocale(locale:TextLanguage){
-  let result=localeCache.get(locale);if(!result){result=fetchJSON<Record<string,string>>('/data/locales/'+locale+'.json');localeCache.set(locale,result);void result.catch(()=>localeCache.delete(locale));}return result;
+  let result=localeCache.get(locale);if(!result){result=fetchJSON<Record<string,string>>('/data/locales/'+locale+'.json').then(normalizeLocale);localeCache.set(locale,result);void result.catch(()=>localeCache.delete(locale));}return result;
 }
 function persistLanguages(){try{localStorage.setItem(LANGUAGE_STORAGE_KEY,languages.serialize());}catch{/* Playback works with storage disabled. */}}
 function replaceStrings(target:Record<string,string>,source:Record<string,string>){for(const key of Object.keys(target))delete target[key];Object.assign(target,source);}

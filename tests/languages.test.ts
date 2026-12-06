@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LanguageSettings,uiStrings,type TextLanguage} from '../src/engine/languages.ts';
+import {LanguageSettings,uiStrings,normalizeLocale,normalizeLocalizedText,type TextLanguage} from '../src/engine/languages.ts';
 import {StoryPlayer,buildEpisode} from '../src/engine/story.ts';
 import {AudioDirector,type AudioPort} from '../src/engine/audio.ts';
 import {readFileSync} from 'node:fs';
@@ -13,6 +13,11 @@ test('independent persisted preferences reject unsupported values',()=>{
  assert.deepEqual(new LanguageSettings('{bad').value,{ui:'zh-CN',story:'zh-CN',voice:'kor'});
  assert.equal(new LanguageSettings('{"voice":"zh-CN"}').value.voice,'kor');
  assert.equal(uiStrings('en',{}).Dialogue_Setting_Popup,'Playback settings');
+});
+test('localized line-break escapes become real newlines before layout',()=>{
+ assert.equal(normalizeLocalizedText('第一行\\n第二行'),'第一行\n第二行');
+ assert.equal(normalizeLocalizedText('a\\r\\nb'),'a\nb');
+ assert.deepEqual(normalizeLocale({a:'x\\ny',b:'plain'}),{a:'x\ny',b:'plain'});
 });
 test('latest load wins; failure preserves committed selection',async()=>{
  const s=new LanguageSettings();const pending:Partial<Record<TextLanguage,(value:Record<string,string>)=>void>>={};

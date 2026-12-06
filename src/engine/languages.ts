@@ -27,3 +27,6 @@ export function languageCopy(locale:TextLanguage){return copy[locale];}
 /** User-requested terminology replaces these two native speed-window labels. */
 export function uiStrings(locale:TextLanguage,source:Record<string,string>){return {...source,Dialogue_Setting_Popup:copy[locale].settings,Dialogue_Setting01:copy[locale].settings};}
 export function languageFontFallback(locale:TextLanguage){return locale==='ja'?['jp','zh-hant','zh-hans']:locale==='zh-TW'?['zh-hant','jp','zh-hans']:['zh-hans','zh-hant','jp'];}
+/** Native localization stores line breaks as the two characters \n. */
+export function normalizeLocalizedText(text:string){return text.replace(/\\r\\n|\\n|\\r/g,'\n');}
+export function normalizeLocale(strings:Record<string,string>){return Object.fromEntries(Object.entries(strings).map(([key,value])=>[key,typeof value==='string'?normalizeLocalizedText(value):value])) as Record<string,string>;}
