@@ -502,12 +502,32 @@ class Builder:
                 print(f'Processed {i+1}/{len(candidates)}; prepared {len(self.entries)}', flush=True)
         for uid, episodes in self.chapter_episodes.items():
             write(self.out / f'data/chapters/{uid}.json', {'ChapterUid': uid, 'episodes': episodes})
-        # Costume collections remain explicit optional packs, not silently mass-loaded.
+        # Costume collections are optional, but a catalog with real outfits must
+        # bring its referenced media instead of being replaced by an empty stub.
         cast = {str(uid) for ep in self.chapter_episodes.values() for e in ep.values() for f in e['characters'].values() for uid in f['Characters'] if uid}
         for uid in cast:
             source = self.prepared / f'data/costumes/{uid}.json'
+            target = self.out / f'data/costumes/{uid}.json'
+            if source.is_file():
+                catalog = read(source)
+                if catalog.get('outfits'):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+                    queue = list(urls(catalog))
+                    seen = set()
+                    while queue:
+                        url = queue.pop()
+                        if url in seen: continue
+                        seen.add(url)
+                        rel = unquote(url).lstrip('/')
+                        src, dst = self.prepared / rel, self.out / rel
+                        if not src.is_file(): raise ValueError('Prepared costume dependency missing: ' + url)
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, dst)
+                        if src.suffix == '.json': queue.extend(urls(read(src)))
+                    continue
             # A minimal empty catalog prevents lazy settings from issuing a spurious 404.
-            write(self.out / f'data/costumes/{uid}.json', {'unitUid': int(uid), 'names': {k: uid for k in self.locales}, 'outfits': [], 'ui': {}})
+            write(target, {'unitUid': int(uid), 'names': {k: uid for k in self.locales}, 'outfits': [], 'ui': {}})
         report = {'version': 1, 'generatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'episodes': self.entries,
                   'audit': {'candidates': len(candidates) + (len(prepared_ids) if retry_rejected else 0), 'prepared': len(self.entries), 'rejected': len(self.rejected), 'excluded': len(self.excluded)}}
         write(self.out / 'audit/candidates.json', report)

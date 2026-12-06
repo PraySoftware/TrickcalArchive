@@ -160,7 +160,7 @@ def prepare_effect(p, grade, name=None):
             activeInHierarchy=all(x['active'] for x in hierarchy), uiParticle=ui.get(pid), pixelScale=scale,
             material=materials[material_key], sprites=images))
     result = json_finite(dict(id=name, kind='UnityParticleFilter', source=source,
-        sourceSha256=p.bundles[source]['deviceSha256'], seed=0x5A45+grade, phaseDurations={},
+        sourceSha256=p.verify_bundle(source)['deviceSha256'], seed=0x5A45+grade, phaseDurations={},
         emitters=sorted(emitters, key=lambda e: e['order']), materials=materials, sprites=sprites, unresolved=[],
         objects=[dict(objectKey=unity_key(o), type=o.type.name, data=t) for o, t in entries.values()],
         scaleEvidence='Hierarchy retains source transforms. UIParticle UpdateTransformScale resets its own serialized scale to one. pixelScale is the product of remaining source local X scales excluding effect root; native effect localScale is Vector3.one.',
@@ -169,7 +169,7 @@ def prepare_effect(p, grade, name=None):
     url = '/data/interactions/' + name + '.runtime.json'
     write_json(ROOT / 'public' / url.lstrip('/'), result)
     return dict(dataUrl=url, source=source, sourceSha256=result['sourceSha256'],
-                emitters=len(emitters), sprites=len(sprites), unresolved=[], bundles={s:p.bundles[s] for s in sorted(used)})
+                emitters=len(emitters), sprites=len(sprites), unresolved=[], bundles={s:p.verify_bundle(s) for s in sorted(used)})
 
 
 def main():

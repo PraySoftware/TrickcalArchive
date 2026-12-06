@@ -50,6 +50,7 @@
 - OutSideLeft：`MC_OutSideLeft` 的 channel-1 分支从 0x2a5788c/0x2a579bc 读取原生 ±3000 位置并立即设置；内置移动现在直接映射该合同，恢复 116004001。
 - UI 特效缩放：UI prefab emitter 的 `pixelScale=100` 对应原生 canvas 的 0.01 父级；非战斗 effect 现在乘 0.01，战斗 `EffectResourceType=2` 仍乘 100。修复 101007004 的满屏“速度线”乱麻。
 - 互动语音：`prepare_interactions.py` 不再只选六名 standing 角色，改为全部可解析 reaction 组；补上 Kommy/Butter 等角色的精确语音路径。
+- 便装：`prepare_costumes.py` 为 131 个 hero/NPC 单位导出 catalog；`prepare-test-site.py` 不再用空 stub 覆盖真实 outfits，并递归复制 catalog 引用的 actor/portrait/audio/effect 媒体。缺失的非默认 standing 或效果按 `missingOutfits`/`missingEffects` 显式记录。
 - 效果加载：`EffectLayer` 现在优先使用 entry manifest 的 `effectResources` URL，不再把所有非内置 effect 误报为“无 runtime definition”。
 - 怪物皮肤：类型 4/5 属于 `IsBattleStanding`，没有 `AllSkinInfo` 默认行时使用骨骼自带的 `Skin_None`，恢复 101003002/003/005 三段。
 - 准入快照：`admitted-replays.json` 只在新一轮准备时刷新，分类脚本不会覆盖它。

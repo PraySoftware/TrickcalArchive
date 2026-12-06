@@ -1,12 +1,13 @@
 """Export chapter cast outfits into independent, lazy-loadable catalogs. No device input/writes."""
 import hashlib,json
 from prepare_assets import Preparer,ROOT,CURRENT,SOURCE,read_json,write_json,select_resource,digest,unity_key,resolve_tree_refs
+from prepare_runtime_effects import RecoveredPreparer
 from prepare_history_portraits import exact_hero_head
 from prepare_interactions import decode_reaction,select_audio
 from prepare_smash import prepare_effect
 
 def main():
-    p=Preparer(incremental=True)
+    p=RecoveredPreparer(ROOT,SOURCE,SOURCE/'reports/main_story_recovery/s1/recovery.json')
     def native_row(source,kind):
         objects=[o for o in p.environment(source).objects if o.type.name==kind]
         if len(objects)!=1:raise ValueError('Native object is not unique: '+source+' / '+kind)
@@ -28,12 +29,11 @@ def main():
         if ref!=skeleton_row['object_key']:raise ValueError('Native SkeletonDataAsset refers to another skeleton: '+name)
         evidence.setdefault('newStandingAssets',[]).append({'source':base+name.lower(),'skeletonDataObjectKey':unity_key(obj),'skeletonJSON':ref,'unitySkeletonScale':tree['scale']})
         return {'id':aid,'skeletonUrl':skeleton,'atlasUrl':atlas,'unitySkeletonScale':tree['scale']}
-    chapter=read_json(ROOT/'public/data/chapters/101001.json')
-    ids=sorted({uid for ep in chapter['episodes'].values() for frame in ep['characters'].values() for uid in frame['Characters'] if uid})
     skins=read_json(CURRENT/'decoded/normalized/AllSkinInfo.json.gz')
     items=read_json(CURRENT/'decoded/tables/SkinItem.json.gz')
     heroes=read_json(CURRENT/'decoded/tables/HeroInfo.json.gz');npcs=read_json(CURRENT/'decoded/tables/NPCInfo.json.gz')
     reactions=read_json(CURRENT/'decoded/tables/HeroAffinityReaction.json.gz')
+    ids=sorted({int(skin['UnitUid']) for skin in skins.values() if str(skin['UnitUid']) in heroes or str(skin['UnitUid']) in npcs})
     texts={lang:read_json(ROOT/f'public/data/locales/{lang}.json') for lang in ['zh-CN','zh-TW','en','ja']}
     portrait_rows=p.rows("select * from resources where type='Sprite' and containers like '%rawsprites/dialogue/herohead/%'")
     evidence={'units':{},'assets':[],'missingVoices':[],'sourceTables':{name:digest(CURRENT/('decoded/normalized/AllSkinInfo.json.gz' if name=='AllSkinInfo' else 'decoded/tables/'+name+'.json.gz')) for name in ['AllSkinInfo','SkinItem','HeroAffinityReaction']},'uiReference':'WindowHeroSkin / HeroSkinSlot, original 1120x398 horizontal outfit cards'}
@@ -47,9 +47,12 @@ def main():
             if skin['IsDefault'] and str(uid) in p.manifest['characters']:
                 actor=p.manifest['actors'][p.manifest['characters'][str(uid)]['assetId']]
             else:
-                if len(matches)==1:p.spine_asset(aid,matches[0]);actor=p.manifest['actors'][aid]
-                elif not matches:actor=new_standing(skin['SpineStanding'],aid)
-                else:raise ValueError('Ambiguous costume standing: '+skin['SpineStanding'])
+                try:
+                    if len(matches)==1:p.spine_asset(aid,matches[0]);actor=p.manifest['actors'][aid]
+                    elif not matches:actor=new_standing(skin['SpineStanding'],aid)
+                    else:raise ValueError('Ambiguous costume standing: '+skin['SpineStanding'])
+                except (ValueError,FileNotFoundError) as error:
+                    evidence.setdefault('missingOutfits',[]).append({'uid':skin['Uid'],'skinKey':skin['SkinKey'],'reason':str(error)});continue
             try:row=exact_hero_head(portrait_rows,skin['SkinIcon'])
             except ValueError:row=native_row('source/device/AssetBundles/Android/rawsprites/dialogue/herohead/'+skin['SkinIcon'].lower(),'Sprite')
             key='costume-portrait:'+str(skin['Uid'])
@@ -76,9 +79,14 @@ def main():
                     audio[language][key_audio]=exported[identity]
                 if key_audio in audio['kor']:r['audioKey']=key_audio
             effects=[{'name':effect,'bone':skin[side+'StandingEffectSlotName'][i] or 'root','front':side=='Front'} for side in ['Front','Back'] for i,effect in enumerate(skin[side+'StandingEffectUIName']) if effect]
+            ready=[]
             for effect in effects:
-                if effect['name'] not in effect_defs:effect_defs[effect['name']]=prepare_effect(p,0,name=effect['name'])
-                effect['url']=effect_defs[effect['name']]['dataUrl']
+                try:
+                    if effect['name'] not in effect_defs:effect_defs[effect['name']]=prepare_effect(p,0,name=effect['name'])
+                    effect['url']=effect_defs[effect['name']]['dataUrl'];ready.append(effect)
+                except (ValueError,KeyError,AttributeError,FileNotFoundError) as error:
+                    evidence.setdefault('missingEffects',[]).append({'skinUid':skin['Uid'],'name':effect['name'],'reason':str(error)})
+            effects=ready
             data['outfits'].append({'uid':skin['Uid'],'skinKey':skin['SkinKey'],'isDefault':skin['IsDefault'],'actor':actor,'spineSkin':skin['SpineStandingSkinName'],'portrait':key,'names':{lang:t.get(item[2],texts['zh-CN'].get(item[2],skin['SkinKey'])) for lang,t in texts.items()},'descriptions':{lang:t.get(item[3],'') for lang,t in texts.items()},'reactions':rs,'audio':audio,'effects':effects})
             p.envs.clear()
         write_json(ROOT/f'public/data/costumes/{uid}.json',data)

@@ -28,6 +28,11 @@ class RecoveredPreparer(assets.Preparer):
         self.verified_snapshot = assets.read_json(evidence_path).get('bundles', {}) if evidence_path.exists() else {}
         super().__init__(incremental=True)
 
+    def _remember(self, source, record):
+        self.verified_local[source] = record
+        self.bundles[source] = record
+        return record
+
     def verify_bundle(self, source):
         if source in self.verified_local:
             return self.verified_local[source]
@@ -36,13 +41,11 @@ class RecoveredPreparer(assets.Preparer):
         if not record:
             snapshot_path = assets.SOURCE / source
             if snapshot_path.is_file():
-                self.verified_local[source] = dict(currentLocalPath=str(snapshot_path), deviceSha256=hashlib.sha256(snapshot_path.read_bytes()).hexdigest(), snapshotMatches=False)
-                return self.verified_local[source]
+                return self._remember(source, dict(currentLocalPath=str(snapshot_path), deviceSha256=hashlib.sha256(snapshot_path.read_bytes()).hexdigest(), snapshotMatches=False))
             snapshot = self.verified_snapshot.get(source, {})
             snapshot_path = assets.SOURCE / source
             if snapshot.get('deviceSha256') and snapshot_path.is_file() and hashlib.sha256(snapshot_path.read_bytes()).hexdigest() == snapshot['deviceSha256']:
-                self.verified_local[source] = dict(currentLocalPath=str(snapshot_path), deviceSha256=snapshot['deviceSha256'], snapshotMatches=False)
-                return self.verified_local[source]
+                return self._remember(source, dict(currentLocalPath=str(snapshot_path), deviceSha256=snapshot['deviceSha256'], snapshotMatches=False))
             raise ValueError('Bundle missing from verified recovery and matching snapshot: ' + name)
         path = Path(record['path'])
         if not path.is_absolute():
@@ -50,8 +53,7 @@ class RecoveredPreparer(assets.Preparer):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if digest != record['sha256']:
             raise ValueError('Recovered bundle digest mismatch: ' + name)
-        self.verified_local[source] = dict(currentLocalPath=str(path), deviceSha256=digest, snapshotMatches=False)
-        return self.verified_local[source]
+        return self._remember(source, dict(currentLocalPath=str(path), deviceSha256=digest, snapshotMatches=False))
 
     def export(self, row, category, filename=None, suffix=None):
         key = (row['object_key'], category, filename, suffix)
