@@ -40,7 +40,7 @@
 - 粒子：实现 `NoiseModule`、`RotationBySpeedModule`、`ClampVelocityModule`；OldTV 原始 GLSL、`FX_TEX_Tint` 已可准入；`Fire_1` 和 `FX_Rude_Skill_1_Roar` 因此通过。Noise 使用确定性平滑晶格，不宣称与 Unity 内核逐位一致。
 - 战斗投影：`DialogueEffectBase.SetData` RVA0x79a2d48 对 `EffectResourceType=2` 应用 `EffectScale*100`，`effects.ts` 已有该乘数；导出器现在把 prefab 祖先 scale/position 写入 runtime definition，并标记 `nativeProjection.verified`，恢复 10 段 `FX_Rude` 剧情。3D 倾斜和全局 canvas scale 仍按限制记录。
 - Mesh：导出 `ParticleSystemRenderer.m_Mesh` 的顶点/UV/三角形，支持 Unity 内置 quad，补上 3D RotationModule、gravity 和单行 UV 动画；`1st_Aniversary` 与 Mesh 战斗特效已能通过定义校验。
-- Trail：按 `TrailModule` 的 lifetime 保留 12 个历史位置，生成 `SimpleMesh` ribbon，Confetti_1 的 7 段恢复准入；宽度/颜色使用源曲线，未做逐像素原机对照。
+- Trail：按 `TrailModule` 的 lifetime 保留 12 个历史位置，生成 `SimpleMesh` ribbon；宽度使用 `widthOverTrail`，颜色沿用粒子颜色并乘 0.7 alpha，**未实现 `colorOverTrail` 渐变**，也未做逐像素原机对照。`Confetti_1` 的 7 段因此恢复准入，但该颜色差异是已知限制。
 - 效果加载：`EffectLayer` 现在优先使用 entry manifest 的 `effectResources` URL，不再把所有非内置 effect 误报为“无 runtime definition”。
 - 怪物皮肤：类型 4/5 属于 `IsBattleStanding`，没有 `AllSkinInfo` 默认行时使用骨骼自带的 `Skin_None`，恢复 101003002/003/005 三段。
 - 准入快照：`admitted-replays.json` 只在新一轮准备时刷新，分类脚本不会覆盖它。
