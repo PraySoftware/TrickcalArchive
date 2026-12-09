@@ -1,3 +1,4 @@
+import '../compat.ts';
 import './site.css';
 import {
   textLanguages,

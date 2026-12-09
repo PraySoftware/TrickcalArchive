@@ -1,3 +1,4 @@
+import './compat.ts';
 import {assetURL} from './engine/asset-mount.ts';
 import {launchOptions} from './engine/launch-options.ts';
 import {Application} from 'pixi.js';

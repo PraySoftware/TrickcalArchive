@@ -1,3 +1,4 @@
+import './compat.ts';
 import {setAssetBase,assetURL} from './engine/asset-mount.ts';
 setAssetBase(import.meta.env.BASE_URL);
 import contract from '../resource-contract.json';
