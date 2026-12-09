@@ -1,5 +1,5 @@
 const TYPES=new Set(['image/png','audio/wav','audio/mpeg','font/ttf','application/octet-stream','text/plain; charset=utf-8']);
-const REPLICA_ORIGINS=Object.freeze({1:'https://story-assets.praysoftware.moe',2:'https://trickcal-story-assets-2.pages.dev'});
+const REPLICA_ORIGINS=Object.freeze({1:'https://story-assets.praysoftware.moe',2:'https://trickcal-story-assets-2.pages.dev',3:'https://trickcal-story-assets-3.pages.dev'});
 const ETAG=/^[a-f0-9]{64}$/;
 const error=(status,message,extra={})=>new Response(message,{status,headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff',...extra}});
 const tagsMatch=(header,etag,weak=true)=>header?.split(',').some(value=>value.trim()==='*'||(weak?value.trim().replace(/^W\//,''):value.trim())===etag);
