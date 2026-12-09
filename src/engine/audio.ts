@@ -151,6 +151,7 @@ export const VOICE_INTERRUPTED_EVENT='voice-interrupted';
 export class AudioDirector {
   private sources:Record<string,string>;
   private voiceSources?:Record<string,string>;
+  private voiceFallback?:Record<string,string>;
   private factory:()=>AudioPort;
   private sfxPool:WebAudioSfxPool|null;
   private bgm:AudioPort|null=null;
@@ -173,8 +174,13 @@ export class AudioDirector {
     this.factory=factory??(()=>new Audio());
     this.sfxPool=sfxPool!==undefined?sfxPool:(factory?null:defaultWebAudioSfxPool());
   }
+  /** Native SoundMgr.LoadClipFallback (CN 1.7.0 0x73d5324): preferred language falls back to alternate language. */
+  private resolveVoiceUrl(name:string):string|undefined {
+    const primary=this.voiceSources??this.sources;
+    return primary[name]??this.voiceFallback?.[name];
+  }
   private make(name:string,channel:'bgm'|'voice'|'sfx',gain=1):AudioPort|null {
-    const url=(channel==='voice'?this.voiceSources??this.sources:this.sources)[name];if(!url){this.diagnostics.push(`缺少音频：${name}`);return null;}
+    const url=channel==='voice'?this.resolveVoiceUrl(name):this.sources[name];if(!url){this.diagnostics.push(`缺少音频：${name}`);return null;}
     // SFX and voices are one-shot, including authored SFXLoop requests.
     const useBuffer=channel==='sfx'&&Boolean(this.sfxPool);
     const sound=useBuffer?this.sfxPool!.createPort(url):this.factory();
@@ -211,7 +217,7 @@ export class AudioDirector {
   playCue(key:string,channel:'sfx'|'voice'='sfx'){if(channel==='voice')return this.replayVoice(key);const sound=this.make(key,channel);if(sound)this.effects.push(sound);return sound;}
   /** Voice replay shares the native voice channel without restarting the event/BGM. */
   replayVoice(key:string,gain=1,onDuration?:(seconds:number)=>void):AudioPort|null {
-    if(!(this.voiceSources??this.sources)[key]){this.diagnostics.push(`缺少音频：${key}`);return null;}
+    if(!this.resolveVoiceUrl(key)){this.diagnostics.push(`缺少音频：${key}`);return null;}
     if(this.voice){this.stopCue(this.voice);this.voice=null;}
     this.voice=this.make(key,'voice',Number.isFinite(gain)?Math.max(0,Math.min(1,gain)):1);
     const sound=this.voice;if(sound&&onDuration)sound.addEventListener('loadedmetadata',()=>{if(this.voice===sound&&Number.isFinite(sound.duration))onDuration(sound.duration);},{once:true});
@@ -219,8 +225,8 @@ export class AudioDirector {
     if(sound&&onDuration)sound.addEventListener(VOICE_INTERRUPTED_EVENT,()=>onDuration(0),{once:true});
     return sound;
   }
-  setVoiceSources(sources?:Record<string,string>){
-    if(this.voice)this.stopCue(this.voice);this.stopReaction();this.voiceSources=sources;
+  setVoiceSources(sources?:Record<string,string>,fallback?:Record<string,string>){
+    if(this.voice)this.stopCue(this.voice);this.stopReaction();this.voiceSources=sources;this.voiceFallback=fallback;
   }
   /** Native fromLast=1 fixed source: independent from dialogue/history (fromLast=0). */
   playReaction(key:string,gain=1):AudioPort|null {

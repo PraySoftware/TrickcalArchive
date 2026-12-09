@@ -105,6 +105,7 @@ const bounded = (value: number, min: number, max: number) =>
 /** Seven fixed story slots. Scene coordinates refer to the unmodified skeleton origin. */
 export class ActorLayer extends Container {
   private actors = new Map<number, Actor>();
+  private failedAssets = new Set<string>();
   private gate = new RevisionGate();
   private diagnostics: Diagnostic[] = [];
   private enabled = true;
@@ -359,8 +360,11 @@ export class ActorLayer extends Container {
           this.applyPose(actor, pose);
           return;
         }
+        if (this.failedAssets.has(assetKey(pose.asset))) return;
+        let loaded = false;
         try {
           await Assets.load([pose.asset.skeletonUrl, pose.asset.atlasUrl]);
+          loaded = true;
           if (!this.gate.isCurrent(revision)) return;
           const spine = Spine.from(
             pose.asset.skeletonUrl,
@@ -461,6 +465,7 @@ export class ActorLayer extends Container {
               candidates: capabilities.candidates,
             });
         } catch (error) {
+          if (loaded) this.failedAssets.add(assetKey(pose.asset));
           if (this.gate.isCurrent(revision))
             this.report({
               kind: "load-failed",

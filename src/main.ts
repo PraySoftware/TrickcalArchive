@@ -81,6 +81,11 @@ function loadLocale(locale:TextLanguage){
 function persistLanguages(){try{localStorage.setItem(LANGUAGE_STORAGE_KEY,languages.serialize());}catch{/* Playback works with storage disabled. */}}
 function replaceStrings(target:Record<string,string>,source:Record<string,string>){for(const key of Object.keys(target))delete target[key];Object.assign(target,source);}
 function localizeCatalog(){for(const chapter of catalog.chapters){chapter.title=texts[chapter.titleKey??'']??chapter.title;for(const ep of chapter.episodes){ep.title=texts[ep.titleKey??'']??ep.title;ep.summary=texts[ep.summaryKey??'']??ep.summary;}}}
+function voiceSourceMaps(voice:VoiceLanguage):[Record<string,string>|undefined,Record<string,string>|undefined]{
+  // Native CN 1.7.0 SoundMgr.LoadClipFallback (0x73d5324, get_isUseClipFallback=true @0x73d4a08):
+  // preferred language falls back to the alternate language before returning null.
+  return voice==='jpn'?[manifest.audioLocales?.jpn??{},manifest.audio]:[undefined,manifest.audioLocales?.jpn];
+}
 async function changeLanguage(request:{kind:'ui'|'story'|'voice';value:string}){
   if(!languagePauseState&&loading)return;
   const available=replayChapter(catalog,episodeId).episodes.find(e=>e.uid===episodeId)?.languages;
@@ -90,7 +95,8 @@ async function changeLanguage(request:{kind:'ui'|'story'|'voice';value:string}){
   languagePauseState??={paused:player.snapshot().paused};
   loading=true;retryOperation=()=>changeLanguage(request);
   player.setPaused(true);scene.setBlocked(true);scene.audio.pause();
-  scene.setVoiceSources(languages.value.voice==='jpn'?manifest.audioLocales?.jpn:undefined,false);
+  const [curVoice,curFallback]=voiceSourceMaps(languages.value.voice);
+  scene.setVoiceSources(curVoice,false,curFallback);
   if(warm)loadingScreen.dismiss();
   else loadingScreen.begin(request.kind==='ui'?request.value as TextLanguage:languages.value.ui);
   try{
@@ -120,11 +126,12 @@ async function changeLanguage(request:{kind:'ui'|'story'|'voice';value:string}){
         texts=changed;storyFonts.fallbackOrder=languageFontFallback(candidate.value.story);localizeCatalog();player.episode.title=replayChapter(catalog,episodeId).episodes.find(e=>e.uid===episodeId)?.title??player.episode.title;player.setTexts(texts);scene.relocalize(true);
       }
     }
-    scene.setVoiceSources(candidate.value.voice==='jpn'?manifest.audioLocales?.jpn:undefined,false);
+    const [nextVoice,nextFallback]=voiceSourceMaps(candidate.value.voice);
+    scene.setVoiceSources(nextVoice,false,nextFallback);
     persistLanguages();popups.setLanguages(languages.value);
     player.setPaused(languagePauseState!.paused);languagePauseState=undefined;
     scene.setBlocked(popups.isOpen()||scene.controls.isMenuOpen());
-    scene.setVoiceSources(languages.value.voice==='jpn'?manifest.audioLocales?.jpn:undefined,true);scene.audio.resume();
+    scene.setVoiceSources(nextVoice,true,nextFallback);scene.audio.resume();
   }catch(error){if(revision===languageRevision){console.error(error);if(!loadingScreen.root.visible)loadingScreen.begin(languages.value.ui);loadingScreen.fail(error);popups.setLanguages(languages.value,true);}}
   finally{if(revision===languageRevision)loading=false;}
 }
@@ -239,7 +246,8 @@ async function loadEpisode(uid:number){
     popups?.destroy({children:true});scene?.destroy();player=new StoryPlayer(buildEpisode(data,uid,texts,chapter.episodes.find(e=>e.uid===uid)?.title));player.setSpeed(speed);player.setAutoDelay(changeSpeed);
     scene=new StoryScene({app,manifest,layout,player,onAction:action,playerName:params.get('name')||'教主',moveTable,tmpFonts:storyFonts,emoticonTable,effectTable,transitionData,interactionData,titleAnimation,clearTextAnimation,infoAnimation,mindRevertAnimation,mindEffects,costumes,episodeOrder:chapter.episodes.findIndex(e=>e.uid===uid)+1,onUISound:playUISound,affinityLevel:previewAffinityLevel(params.get('affinity')),reactionLevel:Number(params.get('reaction'))||1});
     scene.audio.pause();scene.setBlocked(true);app.stage.addChild(loadingScreen.root);
-    scene.setVoiceSources(languages.value.voice==='jpn'?manifest.audioLocales?.jpn:undefined,false);
+    const [initVoice,initFallback]=voiceSourceMaps(languages.value.voice);
+    scene.setVoiceSources(initVoice,false,initFallback);
     const viewport=canvasViewport(app.screen.width,app.screen.height);
     popups=new StoryPopupLayer({data:popupData,manifest,sourceLayout:layout,width:viewport.width,height:viewport.height,onAction:popupAction,onSound:playUISound,popupAnimations,branchController,chrome:popupChrome,particles:popupParticles,screenHeight:app.renderer.height});
     await scene.load();scene.root.addChild(popups);applyAudioVolumes();

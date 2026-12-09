@@ -36,12 +36,18 @@ test('story translation preserves graph, pause, history and presentation clock',
  assert.deepEqual(after.presentation,before.presentation);
 });
 class Sound extends EventTarget implements AudioPort{src='';volume=1;loop=false;currentTime=0;duration=10;paused=false;play(){this.paused=false;return Promise.resolve();}pause(){this.paused=true;}}
-test('voice locale replaces one channel, never changes BGM or falls back to Korean',()=>{
- const made:Sound[]=[];const a=new AudioDirector({v:'/kor.wav',bgm:'/music.wav'},()=>{const s=new Sound();made.push(s);return s;});
+test('voice locale replaces one channel, never changes BGM, and supports native bidirectional fallback',()=>{
+ const made:Sound[]=[];const a=new AudioDirector({v:'/kor.wav',onlyKor:'/only-kor.wav',bgm:'/music.wav'},()=>{const s=new Sound();made.push(s);return s;});
  a.enter({Voice:'v',BGM:'bgm'},1,()=>{});made[0].currentTime=4;
- a.setVoiceSources({v:'/jpn.wav'});assert.equal(made[1].paused,true);a.replayVoice('v');
+ a.setVoiceSources({v:'/jpn.wav',onlyJpn:'/only-jpn.wav'},{v:'/kor.wav',onlyKor:'/only-kor.wav'});assert.equal(made[1].paused,true);a.replayVoice('v');
  assert.equal(made[2].src,'/jpn.wav');assert.equal(made[0].currentTime,4);assert.equal(made[0].paused,false);
- a.setVoiceSources({});assert.equal(made[2].paused,true);assert.equal(a.replayVoice('v'),null);assert.equal(made.length,3);
+ // Native SoundMgr.LoadClipFallback (0x73d5324): JPN missing -> falls back to KOR.
+ a.replayVoice('onlyKor');assert.equal(made[3].src,'/only-kor.wav');
+ // KOR missing -> falls back to JPN.
+ a.setVoiceSources(undefined,{v:'/jpn.wav',onlyJpn:'/only-jpn.wav'});
+ a.replayVoice('onlyJpn');assert.equal(made[4].src,'/only-jpn.wav');
+ // Explicit empty voiceSources with no fallback stays silent.
+ a.setVoiceSources({});assert.equal(made[4].paused,true);assert.equal(a.replayVoice('v'),null);assert.equal(made.length,5);
 });
 test('voice switching preserves pending SFX and rejects stale duration metadata',()=>{
  const sounds:Sound[]=[],durations:number[]=[];const a=new AudioDirector({v:'/kr',sfx:'/fx'},()=>{const s=new Sound();sounds.push(s);return s;});

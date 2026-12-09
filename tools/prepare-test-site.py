@@ -11,7 +11,7 @@ from prepare_audio_identity import native_dialogue_voice_path, narrow_audio_rows
 from pathlib import Path
 from urllib.parse import unquote
 from functools import lru_cache
-import argparse, collections, copy, datetime, gzip, hashlib, json, math, os, shutil, sqlite3, wave, struct
+import argparse, collections, copy, datetime, gzip, hashlib, io, json, math, os, shutil, sqlite3, sys, wave, struct
 
 
 def read(path):
@@ -99,6 +99,9 @@ class Builder:
         self.audio_cache = {}
         self.runtime_root = Path(args.runtime_resources).resolve() if getattr(args, 'runtime_resources', None) else None
         self.assets, self.requirements, self.rejected, self.entries = {}, {}, [], []
+        self.missing_reactions = []
+        self.voice_fallbacks = []
+        self.missing_skin_portraits = []
         self.native = {}
         self.rows = collections.defaultdict(list)
         self.heads = collections.defaultdict(list)
@@ -190,18 +193,59 @@ class Builder:
         return url
 
     def script_reaction(self, event, manifest, voices):
+        """Native CN 1.7.0 PlayDialogueReActionSound (0x67d7fd4) + SoundMgr.LoadClipFallback (0x73d5324).
+
+        No cross-character directory lookup. Exports every language that exists at the exact
+        Sender path; if all native fallback paths (KOR, JPN, unprefixed Audio/) are absent,
+        records an audit entry and skips silently (native PlayVoiceFixedSource returns 0.0f).
+        """
         key = script_reaction_path(event, self.reaction_speakers)
         if not key:return
-        for lang in voices:
-            url = self.native_audio(key.replace('Audio/','Audio/'+lang.upper()+'/'))
+        resolved_any = False
+        for lang in ('kor', 'jpn'):
+            localized = key.replace('Audio/', 'Audio/' + lang.upper() + '/')
+            try:
+                url = self.native_audio(localized)
+            except ValueError as exc:
+                if not str(exc).startswith('Missing exact audio path: '):
+                    raise
+                continue
             (manifest['audio'] if lang == 'kor' else manifest['audioLocales'].setdefault(lang, {}))[key] = url
+            resolved_any = True
+        if not resolved_any:
+            try:
+                manifest['audio'][key] = self.native_audio(key)
+            except ValueError as exc:
+                if not str(exc).startswith('Missing exact audio path: '):
+                    raise
+                self.missing_reactions.append({'episode': int(event.get('EpisodeUid') or 0), 'uid': int(event.get('Uid') or 0), 'key': key})
 
-    def dialogue_voice(self,event,manifest,voices):
-        key=native_dialogue_voice_path(event,self.heroes,self.npcs,'original')
+    def dialogue_voice(self, event, manifest, voices):
+        """Native CN 1.7.0 SoundMgr.GetAudioClip (0x73d4a7c) + LoadClipFallback (0x73d5324).
+
+        Exports exact KOR/JPN clips into their respective locale maps; if one language is
+        missing while the other exists (e.g. Side2 EP06-10 JPN-only), records the fallback
+        without mislabeling the alternate language clip, letting runtime AudioDirector fall back.
+        """
+        key = native_dialogue_voice_path(event, self.heroes, self.npcs, 'original')
         if not key:return
+        found = set()
+        for lang in ('kor', 'jpn'):
+            localized = native_dialogue_voice_path(event, self.heroes, self.npcs, lang)
+            try:
+                url = self.native_audio(localized)
+            except ValueError as exc:
+                if not str(exc).startswith('Missing exact audio path: '):
+                    raise
+                continue
+            (manifest['audio'] if lang == 'kor' else manifest['audioLocales'].setdefault(lang, {}))[key] = url
+            found.add(lang)
+        if not found:
+            manifest['audio'][key] = self.native_audio(key)
+            found.add('original')
         for lang in voices:
-            url=self.native_audio(native_dialogue_voice_path(event,self.heroes,self.npcs,lang))
-            (manifest['audio'] if lang=='kor' else manifest['audioLocales'].setdefault(lang,{}))[key]=url
+            if lang not in found:
+                self.voice_fallbacks.append({'episode': int(event.get('EpisodeUid') or 0), 'uid': int(event.get('Uid') or 0), 'requested': lang, 'available': sorted(found), 'key': key})
 
     def import_actor(self, asset, source):
         atlas = source/asset['atlasUrl'].lstrip('/')
@@ -215,10 +259,72 @@ class Builder:
         self.assets[actor['id']]=actor
         return actor
 
+    def recovered_actor(self, root, kind, key):
+        """Extract a Spine asset from SHA-verified RecoveredSources bundles when absent from spine_manifest."""
+        if not self.recovered:
+            raise ValueError('Incomplete/unsupported Spine reference chain: ' + root)
+        bundle_paths = self.recovered.paths(kind, key)
+        if not bundle_paths:
+            raise ValueError('Incomplete/unsupported Spine reference chain: ' + root)
+        dep = str(self.root / 'reports/story_research/python')
+        if dep not in sys.path:
+            sys.path.insert(0, dep)
+        import UnityPy
+        env = UnityPy.load(*[str(p) for p in bundle_paths])
+        skel_bytes = atlas_text = scale = None
+        textures = {}
+        for obj in env.objects:
+            t = obj.type.name
+            if t == 'TextAsset':
+                d = obj.read()
+                name = str(getattr(d, 'm_Name', '') or '')
+                raw = d.m_Script.encode('utf-8', 'surrogateescape') if isinstance(d.m_Script, str) else bytes(d.m_Script)
+                if name.lower().endswith('.skel'):
+                    skel_bytes = raw
+                elif name.lower().endswith('.atlas'):
+                    atlas_text = raw.decode('utf-8-sig')
+            elif t == 'Texture2D':
+                d = obj.read()
+                name = str(getattr(d, 'm_Name', '') or '')
+                buf = io.BytesIO()
+                d.image.save(buf, format='PNG')
+                textures[name.lower()] = buf.getvalue()
+            elif t == 'MonoBehaviour':
+                try:
+                    tt = obj.read_typetree()
+                except Exception:
+                    continue
+                if isinstance(tt, dict) and 'scale' in tt and 'skeletonJSON' in tt:
+                    scale = tt.get('scale')
+        if not skel_bytes or not atlas_text or isinstance(scale, bool) or not isinstance(scale, (float, int)) or not math.isfinite(scale) or scale <= 0:
+            raise ValueError('Incomplete recovered Spine bundle chain: ' + root)
+        lines = []
+        section = True
+        for raw in atlas_text.splitlines():
+            line = raw.strip()
+            if section and line and ':' not in line:
+                stem = Path(line).stem.lower()
+                if stem not in textures:
+                    raise ValueError('Missing recovered Spine atlas page: ' + root + '/' + line)
+                page_url = self.pool_bytes(textures[stem], '.png')
+                raw = Path(page_url).name
+            lines.append(raw)
+            section = not bool(line)
+        asset = {
+            'id': hashlib.sha256(root.encode()).hexdigest()[:20],
+            'skeletonUrl': self.pool_bytes(skel_bytes, '.skel'),
+            'atlasUrl': self.pool_bytes('\n'.join(lines).encode('utf-8'), '.atlas'),
+            'unitySkeletonScale': float(scale),
+        }
+        self.assets[asset['id']] = asset
+        return asset
+
     @lru_cache(None)
-    def actor(self, root):
+    def actor(self, root, kind=None, key=None):
         s = self.spines.get(root)
         if not s or s.get('missing') or s.get('unresolved') or len(s['atlases']) != 1:
+            if kind and key:
+                return self.recovered_actor(root, kind, key)
             raise ValueError('Incomplete/unsupported Spine reference chain: ' + root)
         native = self.native.get(s['skeleton_data'])
         if not native:
@@ -345,7 +451,7 @@ class Builder:
                 dest[key] = self.media(kind, key)
             elif kind in ['Character', 'CG_Spine']:
                 roots = self.resolutions.get((kind, key), [])
-                resolved = [self.actor(root) for root in roots]
+                resolved = [self.actor(root, kind, key) for root in roots]
                 signatures = {(a['skeletonUrl'], a['atlasUrl'], a['unitySkeletonScale']) for a in resolved}
                 if len(signatures) != 1:
                     raise ValueError('Ambiguous/missing actor route: ' + key)
@@ -462,7 +568,16 @@ class Builder:
             registry['units'][key] = {'defaultSprite': sprite, 'defaultSkinUid': default['Uid'] if default else None, 'nameKey': name_key,
                 'displayName': self.locales['zh-CN'].get(name_key, name_key), 'color': '#' + str(row[20 if hero else 6]).lstrip('#')}
             for skin in selected_skins:
-                registry['skins'][str(skin['Uid'])] = {'unitUid': uid, 'skinKey': skin['SkinKey'], 'sprite': export(skin.get('SkinIcon') or native_icon)}
+                skin_icon = skin.get('SkinIcon') or native_icon
+                try:
+                    skin_sprite = export(skin_icon)
+                except ValueError as exc:
+                    if not skin.get('IsDefault') and str(exc).startswith('Missing/ambiguous native history portrait: '):
+                        # Non-default story skin portrait absent from local dump; history-portraits.ts falls back to unit default.
+                        self.missing_skin_portraits.append({'unitUid': uid, 'skinUid': skin['Uid'], 'skinKey': skin['SkinKey'], 'icon': skin_icon})
+                        continue
+                    raise
+                registry['skins'][str(skin['Uid'])] = {'unitUid': uid, 'skinKey': skin['SkinKey'], 'sprite': skin_sprite}
         manifest['historyPortraits'] = registry
 
     def listing(self, eid):
@@ -481,6 +596,9 @@ class Builder:
             self.entries = [e for e in prior['episodes'] if self.listing(str(e['uid']))['listed']]
             self.assets = old_audit['assets']
             self.requirements = old_audit['requirements']
+            self.missing_reactions = list(old_audit.get('missingReactions', []))
+            self.voice_fallbacks = list(old_audit.get('voiceFallbacks', []))
+            self.missing_skin_portraits = list(old_audit.get('missingSkinPortraits', []))
             for entry in self.entries:
                 ch = entry['chapterUid']
                 if ch not in self.chapter_episodes:
@@ -543,7 +661,7 @@ class Builder:
         report = {'version': 1, 'generatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'episodes': self.entries,
                   'audit': {'candidates': len(candidates) + (len(prepared_ids) if retry_rejected else 0), 'prepared': len(self.entries), 'rejected': len(self.rejected), 'excluded': len(self.excluded)}}
         write(self.out / 'audit/candidates.json', report)
-        write(self.out / 'audit/preparation.json', {'rejected': self.rejected, 'excluded': self.excluded, 'requirements': self.requirements, 'assets': self.assets})
+        write(self.out / 'audit/preparation.json', {'rejected': self.rejected, 'excluded': self.excluded, 'requirements': self.requirements, 'assets': self.assets, 'missingReactions': self.missing_reactions, 'voiceFallbacks': self.voice_fallbacks, 'missingSkinPortraits': self.missing_skin_portraits})
         write(self.out / 'audit/audio-identities.json',self.audio_identities)
         # Do not replace the public catalog: only the verifier can admit candidates.
         print('PREPARED', report['audit'], '->', self.out, flush=True)

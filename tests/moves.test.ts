@@ -500,3 +500,55 @@ test("OutSideLeft uses the native ±3000 instant side position", () => {
   b.timeline.tick(0);
   assert.ok(b.node.x >= 2999);
 });
+test("MoveType 18 missing animation matches native DOTween SafeMode by preserving prior animation and continuing", () => {
+  const played: string[] = [];
+  const node = { x: 10, y: 20, rotation: 0, alpha: 1, scale: { x: 1, y: 1 } };
+  const timeline = new MoveTimeline({
+    table: {
+      combo: [
+        row(18, ["Angry_4"]),
+        row(18, ["Serious_4"]),
+        row(1, ["50"]),
+      ],
+    },
+    actors: {
+      getActorView: () => node,
+      playAnimation: (_slot, name) => {
+        if (name === "Serious_4") throw new Error("Animation not found: Serious_4");
+        played.push(name);
+        return true;
+      },
+    },
+  });
+  timeline.start(0, [{ key: "combo" }]);
+  timeline.tick(1);
+  assert.deepEqual(played, ["Angry_4"]);
+  assert.equal(node.x, 60);
+  assert.ok(
+    timeline.getDiagnostics().some((d) => d.kind === "missing-move-animation" && d.animation === "Serious_4"),
+  );
+});
+test("AppearNew and DisappearNew drive native FadeNewMove (MoveType 19) composite alpha", () => {
+  const node = { x: 0, y: 0, rotation: 0, alpha: 1, scale: { x: 1, y: 1 } };
+  const fade = { alpha: 1 };
+  let released = 0;
+  const timeline = new MoveTimeline({
+    table: {},
+    actors: {
+      getActorView: () => node,
+      playAnimation: () => true,
+      acquireRenderTextureFade: () => fade,
+      releaseRenderTextureFade: () => { released++; },
+    },
+  });
+  timeline.start(0, [{ key: "DisappearNew", duration: 0.5 }]);
+  assert.equal(fade.alpha, 1);
+  timeline.tick(0.5);
+  assert.equal(fade.alpha, 0);
+  assert.equal(released, 0);
+  timeline.start(0, [{ key: "AppearNew", duration: 0.5 }]);
+  assert.equal(fade.alpha, 0);
+  timeline.tick(0.5);
+  assert.equal(fade.alpha, 1);
+  assert.equal(released, 1);
+});

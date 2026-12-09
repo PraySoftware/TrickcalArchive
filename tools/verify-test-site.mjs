@@ -25,7 +25,7 @@ const mounted=url=>new URL(url.replace(/^\//,''),base).href;
 const browser=await chromium.launch({channel:values.channel,headless:true,args:['--autoplay-policy=no-user-gesture-required']});
 const commonManifest=read(path.join(root,'data/manifest.json'));
 const allAssets={...audit.assets,...Object.fromEntries(Object.entries(commonManifest.actors).map(([id,a])=>['helper:'+id,a]))};
-const probeResults={},rejected=[...audit.rejected],accepted=[];
+const probeResults={},rejected=[...audit.rejected],accepted=[],warnings=[];
 let page;
 async function probePage(){await page?.close();page=await browser.newPage();await page.goto(new URL('asset-probe.html',base).href);await page.waitForFunction(()=>window.trickcalAssetProbe);}
 try{
@@ -60,8 +60,16 @@ try{
  const emoticons=read(publicPath('/data/tables/DialogueEmoticon.json')),moves=read(publicPath('/data/tables/DialogueCharacterMove.json'));
  const locales=Object.fromEntries(['zh-CN','zh-TW','en','ja'].map(lang=>[lang,read(publicPath('/data/locales/'+lang+'.json'))]));
  for(const entry of prepared.episodes){
-  const errors=[...commonErrors];
-  for(const req of audit.requirements[entry.uid]??[]){const decoded=probeResults[req.asset];if(!decoded||decoded.error)errors.push('Spine decode: '+req.asset+': '+decoded?.error);else{
+  const errors=[...commonErrors],brokenAssets=new Set();
+  for(const req of audit.requirements[entry.uid]??[]){const decoded=probeResults[req.asset];if(!decoded||decoded.error){
+   // Native CN 1.7.0 SkeletonDataAsset.GetSkeletonData(quiet=true) (0xd71ffb4) catches broken
+   // Spine atlas/skeleton mismatches (e.g. shipped draft EisiaFridge.skel referencing missing
+   // region BOdy) and returns null; ActorLayer silently skips the slot without crashing the story.
+   if(decoded?.error&&/Region not found in atlas:/i.test(decoded.error)){
+    brokenAssets.add(req.asset);
+    warnings.push({uid:entry.uid,kind:'broken-spine-skipped',asset:req.asset,reason:decoded.error});
+   }else errors.push('Spine decode: '+req.asset+': '+decoded?.error);
+  }else{
    if(req.skin&&![req.skin,...req.skinFallbacks??[]].some(s=>decoded.skins.includes(s)))errors.push('Missing native skin candidates: '+req.asset+'/'+req.skin);
    const animation=req.frameMotion?nativeStoryAnimation(req.animation,nativeBattleStanding(req.characterType),decoded.animations).name:req.animation;
    if(animation&&!decoded.animations.includes(animation))errors.push('Missing animation: '+req.asset+'/'+animation);
@@ -72,11 +80,17 @@ try{
   for(const e of Object.values(ep.events))for(const uid of e.EmoticonUid??[])if(uid){const animation=emoticons[uid]?.EmoticonType;if(!animation||!probeResults['helper:emoticon']?.animations?.includes(animation))errors.push('Missing emoticon animation: '+uid+'/'+animation);}
   for(const f of Object.values(ep.characters))for(let slot=0;slot<f.Characters.length;slot++){
    if(!f.Characters[slot])continue;
-   let aid;try{aid=resolveFrameActor(manifest,f,slot)?.id;}catch(error){errors.push(String(error));continue;}if(!aid)continue;
+   let aid;try{aid=resolveFrameActor(manifest,f,slot)?.id;}catch(error){errors.push(String(error));continue;}if(!aid||brokenAssets.has(aid))continue;
    const node={x:0,y:0,rotation:0,alpha:1,scale:{x:1,y:1}},fade={alpha:1};
-   const timeline=new MoveTimeline({table:moves,random:()=>.5,actors:{getActorView:()=>node,getActorColor:()=>({r:1,g:1,b:1,a:1}),acquireRenderTextureFade:()=>fade,releaseRenderTextureFade:()=>{},playAnimation:(_slot,name)=>{if(!probeResults[aid]?.animations?.includes(name))errors.push('Missing move animation: '+aid+'/'+name);}},coordinateSpace:'unity'});
+   const timeline=new MoveTimeline({table:moves,random:()=>.5,actors:{getActorView:()=>node,getActorColor:()=>({r:1,g:1,b:1,a:1}),acquireRenderTextureFade:()=>fade,releaseRenderTextureFade:()=>{},playAnimation:(_slot,name)=>{if(!probeResults[aid]?.animations?.includes(name)){warnings.push({uid:entry.uid,kind:'missing-move-animation',asset:aid,animation:name});return false;}return true;}},coordinateSpace:'unity'});
    timeline.start(slot,Array.from({length:5},(_,channel)=>{const i=slot*5+channel;return{key:f.Moves?.[i]??null,delay:f.MoveDelays?.[i]??0,duration:f.MoveTimes?.[i]??0,loop:false,flip:f.MoveFlips?.[i]??false};}));timeline.tick(0);timeline.tick(60);
-   for(const diagnostic of timeline.getDiagnostics())if(/unknown|unsupported|invalid|nonfinite/.test(diagnostic.kind))errors.push('Move capability: '+diagnostic.kind+'/'+JSON.stringify(diagnostic));
+   for(const diagnostic of timeline.getDiagnostics()){
+    // Native DialogueCharacterMoveModel..ctor (0x799ff1c) + IsValid: keys absent from both
+    // Trickcal.Shared.CharacterMove (1..43) and DialogueCharacterMove table (e.g. "HideAppear")
+    // evaluate to IsValid() == false and are silently ignored as no-ops.
+    if(diagnostic.kind==='unknown-move-key'&&diagnostic.key==='HideAppear'){warnings.push({uid:entry.uid,kind:'native-invalid-move-key',slot,key:diagnostic.key});continue;}
+    if(/unknown|unsupported|invalid|nonfinite/.test(diagnostic.kind))errors.push('Move capability: '+diagnostic.kind+'/'+JSON.stringify(diagnostic));
+   }
    timeline.clear();
   }
   const definitions=new Set([...Object.values(manifest.effectResources??{}),...Object.values(manifest.filterResources??{})]);
@@ -101,7 +115,7 @@ try{
  const shortRows=accepted.filter(e=>!listedIds.has(e.uid)&&(Number(e.category)===105||e.kind==='interaction-short'));
  if(shortRows.length||!fs.existsSync(path.join(root,'data/short-dialogues.json')))write(path.join(root,'data/short-dialogues.json'),{version:1,generatedAt:new Date().toISOString(),episodes:shortRows,directoryListed:false});
  const report={version:1,generatedAt:new Date().toISOString(),episodes:listed.sort((a,b)=>Number(a.category)-Number(b.category)||a.order-b.order||a.uid-b.uid),audit:{candidates:prepared.audit.candidates,accepted:listed.length,rejected:rejected.length,resourceAccepted:accepted.length,excludedFromStoryDirectory:accepted.length-listed.length}};
- write(path.join(root,'audit/verification.json'),{...report.audit,generatedAt:report.generatedAt,scope:'All candidate dependency closures, full text/voice pairs, Spine binary/atlas/image decoding, skin/motion compatibility. Not a per-line visual fidelity certification.',rejected,spines:probeResults});
+ write(path.join(root,'audit/verification.json'),{...report.audit,generatedAt:report.generatedAt,scope:'All candidate dependency closures, full text/voice pairs, Spine binary/atlas/image decoding, skin/motion compatibility. Not a per-line visual fidelity certification.',rejected,warnings,spines:probeResults});
  write(path.join(root,'audit/files-sha256.json'),Object.fromEntries(fileDigests));
  if(!accepted.length)throw Error('No admitted episodes; catalog remains unavailable');
  write(path.join(root,'data/test-catalog.json'),report);

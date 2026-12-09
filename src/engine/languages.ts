@@ -18,10 +18,10 @@ export class LanguageSettings{
  serialize(){return JSON.stringify(this.value);}
 }
 const copy={
- 'zh-CN':{settings:'回放设置',language:'语言',ui:'界面语言',story:'剧情语言',voice:'语音语言',hint:'三项独立保存。部分日语语音缺失时保持无声。',error:'语言资源加载失败，请重试。'},
- 'zh-TW':{settings:'回放設定',language:'語言',ui:'介面語言',story:'劇情語言',voice:'語音語言',hint:'三項獨立儲存。部分日語語音缺失時保持無聲。',error:'語言資源載入失敗，請重試。'},
- en:{settings:'Playback settings',language:'Language',ui:'Interface language',story:'Story language',voice:'Voice language',hint:'Saved independently. Unavailable Japanese voices remain silent.',error:'Could not load the language. Please try again.'},
- ja:{settings:'再生設定',language:'言語',ui:'表示言語',story:'ストーリー言語',voice:'ボイス言語',hint:'個別に保存されます。未収録の日本語ボイスは再生されません。',error:'言語データを読み込めませんでした。もう一度お試しください。'},
+ 'zh-CN':{settings:'回放设置',language:'语言',ui:'界面语言',story:'剧情语言',voice:'语音语言',hint:'三项独立保存。单语种语音缺失时按原版自动回退另一语种。',error:'语言资源加载失败，请重试。'},
+ 'zh-TW':{settings:'回放設定',language:'語言',ui:'介面語言',story:'劇情語言',voice:'語音語言',hint:'三項獨立儲存。單語種語音缺失時按原版自動回退另一語種。',error:'語言資源載入失敗，請重試。'},
+ en:{settings:'Playback settings',language:'Language',ui:'Interface language',story:'Story language',voice:'Voice language',hint:'Saved independently. Missing voice clips fall back to the alternate language as in native.',error:'Could not load the language. Please try again.'},
+ ja:{settings:'再生設定',language:'言語',ui:'表示言語',story:'ストーリー言語',voice:'ボイス言語',hint:'個別に保存されます。未収録のボイスは原作通り別言語にフォールバックします。',error:'言語データを読み込めませんでした。もう一度お試しください。'},
 };
 export function languageCopy(locale:TextLanguage){return copy[locale];}
 /** User-requested terminology replaces these two native speed-window labels. */

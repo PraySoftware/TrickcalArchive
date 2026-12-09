@@ -174,8 +174,8 @@ export class StoryScene {
       if(this.last?.event){this.layoutText(this.last);this.body.reveal(this.last.visibleCharacters);this.tickPresentation(this.last);}
     }
   }
-  setVoiceSources(sources?:Record<string,string>,replay=true){
-    this.audioLanguage=sources?'jpn':'kor';this.scriptReactions.clear();this.interactionAudio.clear();this.actors.cancelPendingEnd();this.audio.setVoiceSources(sources);
+  setVoiceSources(sources?:Record<string,string>,replay=true,fallback?:Record<string,string>){
+    this.audioLanguage=sources?'jpn':'kor';this.scriptReactions.clear();this.interactionAudio.clear();this.actors.cancelPendingEnd();this.audio.setVoiceSources(sources,fallback);
     if(replay&&this.last?.event)this.scriptReactions.enter(this.last.event,this.options.manifest.scriptReactionSpeakers??{heroes:{},npcs:[]});
     const event=this.last?.event,epoch=this.epoch;
     if(replay){
@@ -325,10 +325,17 @@ export class StoryScene {
     if(!shared&&![3,7].includes(Number(event.CGType))){if(this.cgSpine)this.cgSpine.visible=false;await this.image(this.cg,key,version);return;}
     this.cg.visible=false;const asset=this.options.manifest.actors[shared?.assetId??key];if(!asset){this.diagnostics.push(`缺少动画CG ${key}`);return;}
     if(!this.cgSpine||this.cgSpineKey!==asset.id){
-      await Assets.load([asset.skeletonUrl,asset.atlasUrl]);if(version!==this.version||this.dead)return;
-      this.cgSpine?.destroy({children:true,texture:false,baseTexture:false});
-      this.cgSpine=Spine.from(asset.skeletonUrl,asset.atlasUrl,{autoUpdate:false});this.cgSpine.scale.set(asset.scale??1);this.cgSpine.eventMode='none';this.cgSpineKey=asset.id;
-      plane.addChild(this.cgSpine);
+      try{
+        await Assets.load([asset.skeletonUrl,asset.atlasUrl]);if(version!==this.version||this.dead)return;
+        this.cgSpine?.destroy({children:true,texture:false,baseTexture:false});
+        this.cgSpine=Spine.from(asset.skeletonUrl,asset.atlasUrl,{autoUpdate:false});this.cgSpine.scale.set(asset.scale??1);this.cgSpine.eventMode='none';this.cgSpineKey=asset.id;
+        plane.addChild(this.cgSpine);
+      }catch(error){
+        this.cgSpine?.destroy({children:true,texture:false,baseTexture:false});
+        this.cgSpine=undefined;this.cgSpineKey='';
+        this.diagnostics.push(`动画CG载入失败 ${key}: ${error}`);
+        return;
+      }
     }
     if(shared){
       const cue=sharedCGAnimation(key,shared.senderResources[String(event.Sender)],this.cgSpine.skeleton.data.animations.map(a=>a.name));

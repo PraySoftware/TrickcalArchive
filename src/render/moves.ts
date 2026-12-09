@@ -319,13 +319,28 @@ export class MoveTimeline {
     }
     if (r.MoveType === 18) {
       const name = r.MoveValue[0];
-      if (name)
-        this.options.actors.playAnimation(
-          slot,
-          name,
-          job.channel.animationLoop ?? true,
-        );
-      else this.report("missing-move-animation", { slot, key: r.Key });
+      if (name) {
+        // Native CN 1.7.0 InsertCharacterMoveTween callback (0x79a05a4) runs inside
+        // DOTween.Tween.OnTweenCallback SafeMode (0x87402d0): missing Spine animations
+        // are caught and skipped without disturbing the actor's existing animation.
+        try {
+          const applied = this.options.actors.playAnimation(
+            slot,
+            name,
+            job.channel.animationLoop ?? true,
+          );
+          if (applied === false) {
+            this.report("missing-move-animation", { slot, key: r.Key, animation: name });
+          }
+        } catch (error) {
+          this.report("missing-move-animation", {
+            slot,
+            key: r.Key,
+            animation: name,
+            error: String(error),
+          });
+        }
+      } else this.report("missing-move-animation", { slot, key: r.Key });
       job.done = true;
       return;
     }
@@ -718,6 +733,10 @@ function builtin(
     if (key === "Roll") make(7, [1], h, h);
   } else if (key === "AppearWithRenderTexture" || key === "DisappearWithRenderTexture") {
     make(14, [key === "AppearWithRenderTexture" ? 100 : 0], d(1), 0);
+  } else if (key === "AppearNew" || key === "DisappearNew") {
+    // Native CN 1.7.0 DialogueHero.FadeNewMove (0x799ef34): AcquireRenderTextureFade + DOFade over d(1).
+    if (key === "AppearNew") make(19, [0], 0, 0);
+    make(19, [key === "AppearNew" ? 100 : 0], d(1), 0);
   } else if (key === "Appear" || key === "Disappear") {
     const appear = key === "Appear";
     make(13, [appear ? 0 : 100], 0, 0);

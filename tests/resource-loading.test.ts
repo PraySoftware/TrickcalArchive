@@ -14,8 +14,9 @@ test('default replay preparation includes every text language and both voice lan
  for(const url of ['/data/locales/zh-CN.json','/data/locales/zh-TW.json','/data/locales/ja.json','/data/locales/en.json','/kor.wav','/jpn.wav'])assert.ok(urls.includes(url),url);
  assert.equal(urls.filter(x=>x==='/music.wav').length,1);assert.ok(!urls.includes('/unused.wav'));
 });
-test('missing translated voice does not preload a different language as fallback',()=>{
- const x=input();x.manifest.audioLocales.jpn={};const urls=collectEpisodeResources(x);assert.ok(!urls.includes('/kor.wav'));
+test('missing preferred voice preloads the alternate language fallback as in native SoundMgr.LoadClipFallback',()=>{
+ const x=input();x.manifest.audioLocales.jpn={};const urls=collectEpisodeResources(x);assert.ok(urls.includes('/kor.wav'));
+ const y=input();y.voice='kor';delete y.manifest.audio.line;const urlsKor=collectEpisodeResources(y);assert.ok(urlsKor.includes('/jpn.wav'));
 });
 test('emoticon animation sound cues are prepared before the source effect begins',()=>{
  const x=input();x.episode.events['10'].EmoticonUid=[7];x.emoticonTable={'7':{EmoticonType:'Idea_2'}};x.manifest.audio.SFX_Emoticon_Idea='/idea.wav';
