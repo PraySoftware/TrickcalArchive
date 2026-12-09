@@ -38,28 +38,74 @@ export function characterTransform(slot:number,id:number,options:{x?:number;y?:n
     y:Math.abs(options.y??0)<1e-6?(id===20002?-10:-605):options.y!,
     scaleX:s*(options.flip?-1:1),scaleY:s};
 }
-export interface TextSpan {text:string;color:number;colorExplicit?:boolean;scale:number;alpha:number;bold:boolean;italic:boolean}
+export interface TextSpan {
+  text:string;color:number;colorExplicit?:boolean;scale:number;alpha:number;
+  bold:boolean;italic:boolean;underline?:boolean;strikethrough?:boolean;
+  align?:'left'|'center'|'right';indent?:{value:number;unit:'px'|'%'|'em'};
+}
+const TMP_NAMED_COLORS:Record<string,string>={
+  red:'ff0000',green:'008000',blue:'0000ff',white:'ffffff',black:'000000',yellow:'ffff00',
+  cyan:'00ffff',aqua:'00ffff',magenta:'ff00ff',fuchsia:'ff00ff',gray:'808080',grey:'808080',
+  orange:'ffa500',purple:'800080',lightblue:'add8e6',silver:'c0c0c0',maroon:'800000',
+  olive:'808000',lime:'00ff00',teal:'008080',navy:'000080',
+};
+function parseTmpColor(raw:string):{color:number;alpha?:number}|undefined{
+  const trimmed=raw.trim();
+  const named=TMP_NAMED_COLORS[trimmed.toLowerCase()];
+  let hex=named??trimmed.replace(/^#/,'');
+  if(/^[a-f\d]{3,4}$/i.test(hex))hex=[...hex].map(c=>c+c).join('');
+  if(!/^[a-f\d]{6}(?:[a-f\d]{2})?$/i.test(hex))return undefined;
+  return {color:parseInt(hex.slice(0,6),16),alpha:hex.length===8?parseInt(hex.slice(6),16)/255:undefined};
+}
+function parseTmpLength(raw:string):{value:number;unit:'px'|'%'|'em'}|undefined{
+  const m=/^\s*(-?\d+(?:\.\d+)?)\s*(%|em|px)?\s*$/i.exec(raw);
+  if(!m)return undefined;
+  const value=parseFloat(m[1]);
+  if(!Number.isFinite(value))return undefined;
+  const unit=(m[2]?.toLowerCase() as 'px'|'%'|'em'|undefined)??'px';
+  return {value,unit};
+}
 export function parseText(raw:string,baseSize=52):TextSpan[]{
-  const defaults={color:0x323232,colorExplicit:false,scale:1,alpha:1,bold:false,italic:false};
-  let style={...defaults};const stack:{tag:string;style:typeof style}[]=[];const result:TextSpan[]=[];
+  const defaults:Omit<TextSpan,'text'>={color:0x323232,colorExplicit:false,scale:1,alpha:1,bold:false,italic:false,underline:false,strikethrough:false,align:undefined,indent:undefined};
+  let style:Omit<TextSpan,'text'>={...defaults};const stack:{tag:string;style:Omit<TextSpan,'text'>}[]=[];const result:TextSpan[]=[];
   const regex=/<[^>]*>|[^<]+/g;
   for(const match of raw.matchAll(regex)){
     const part=match[0];
     if(!part.startsWith('<')){result.push({...style,text:part});continue;}
     if(/^<br\s*\/?\s*>$/i.test(part)){result.push({...style,text:'\n'});continue;}
+    // TMP shorthand hex color tag: <#RRGGBB> or <#RRGGBBAA>
+    const shortColor=/^<(#?[a-f\d]{3,8})>$/i.exec(part);
+    if(shortColor&&shortColor[1].startsWith('#')){
+      const parsed=parseTmpColor(shortColor[1]);
+      if(parsed){stack.push({tag:'color',style:{...style}});style.color=parsed.color;style.colorExplicit=true;if(parsed.alpha!==undefined)style.alpha=parsed.alpha;}
+      continue;
+    }
     const close=/^<\/(\w+)/.exec(part);
     if(close){const index=stack.findLastIndex(x=>x.tag===close[1].toLowerCase());if(index>=0){style=stack[index].style;stack.splice(index);}continue;}
     const open=/^<(\w+)(?:\s*=\s*["']?([^>"']+))?/.exec(part);if(!open)continue;
-    const tag=open[1].toLowerCase(),value=open[2]??'';
-    if(!['color','size','b','i','alpha'].includes(tag))continue;
+    const tag=open[1].toLowerCase(),value=(open[2]??'').trim();
+    if(!['color','size','b','i','u','s','alpha','align','indent'].includes(tag))continue;
     stack.push({tag,style:{...style}});
     if(tag==='color'){
-      const named:Record<string,string>={red:'ff0000',green:'008000',blue:'0000ff',white:'ffffff',black:'000000',yellow:'ffff00'};
-      const hex=(named[value.toLowerCase()]??value.replace('#',''));
-      if(/^[a-f\d]{6}(?:[a-f\d]{2})?$/i.test(hex)){style.color=parseInt(hex.slice(0,6),16);style.colorExplicit=true;if(hex.length===8)style.alpha=parseInt(hex.slice(6),16)/255;}
-    }else if(tag==='size'){const n=parseFloat(value);if(Number.isFinite(n)&&n>0)style.scale=value.endsWith('%')?n/100:n/baseSize;}
-    else if(tag==='alpha'){style.alpha=parseInt(value.replace('#',''),16)/255;}
-    else if(tag==='b')style.bold=true;else style.italic=true;
+      const parsed=parseTmpColor(value);
+      if(parsed){style.color=parsed.color;style.colorExplicit=true;if(parsed.alpha!==undefined)style.alpha=parsed.alpha;}
+    }else if(tag==='size'){
+      const n=parseFloat(value);
+      if(Number.isFinite(n)&&n>0)style.scale=value.endsWith('%')?n/100:value.toLowerCase().endsWith('em')?n:n/baseSize;
+    }else if(tag==='alpha'){
+      const a=parseInt(value.replace('#',''),16);
+      if(Number.isFinite(a))style.alpha=Math.max(0,Math.min(1,a/255));
+    }else if(tag==='b')style.bold=true;
+    else if(tag==='i')style.italic=true;
+    else if(tag==='u')style.underline=true;
+    else if(tag==='s')style.strikethrough=true;
+    else if(tag==='align'){
+      const dir=value.toLowerCase();
+      if(dir==='left'||dir==='center'||dir==='right')style.align=dir;
+    }else if(tag==='indent'){
+      const len=parseTmpLength(value);
+      if(len)style.indent=len;
+    }
   }
   return result;
 }

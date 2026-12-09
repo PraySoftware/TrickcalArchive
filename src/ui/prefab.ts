@@ -1031,7 +1031,7 @@ export class PrefabView extends Container {
       else if(p.startsWith('quaternion.')){
         const q=quaternions.get(e)??{x:0,y:0,z:0,w:1,...e.rect.m_LocalRotation};(q as any)[p.slice(-1)]=v;quaternions.set(e,q);
       }
-      else if(p==='m_fontColor.a'){if(e.tmpText)e.tmpText.alpha=v;if(e.text)e.text.alpha=v;}
+      else if(p==='m_fontColor.a'){if(e.tmpText)e.tmpText.alpha=v;if(e.text)e.text.alpha=v;for(const ch of e.view.children)if(ch instanceof TmpTextBox)ch.alpha=v;}
       else if(p==='m_Color.a'){if(e.image)e.image.alpha=v;}
       else if(/^m_Color\.[rgb]$/.test(p)&&e.image){
         const c=e.imageData!.m_Color={...e.imageData!.m_Color,[p.slice(-1)]:v};e.image.tint=color(c);

@@ -560,9 +560,10 @@ export class StoryScene {
       view.rebuildLayout(path+'/Text/NamePlate');
     }
     view.setActive(path+'/Sender/EmoticonBase',Boolean(e.NameTagAni));
-    const senderNode=view.getNode(path+'/Sender');
-    const senderColor=parseInt((this.options.manifest.characters[String(e.Sender)]?.color??'ee9e7c').replace(/^#/,''),16);
-    if(senderNode)for(const child of senderNode.children)if('tint' in child)(child as Sprite).tint=senderColor;
+    const senderHex=(this.options.manifest.characters[String(e.Sender)]?.color??'ee9e7c').replace(/^#/,'');
+    if(/^[a-f\d]{6}$/i.test(senderHex)){
+      view.setGraphicColor(path+'/Sender',{r:parseInt(senderHex.slice(0,2),16)/255,g:parseInt(senderHex.slice(2,4),16)/255,b:parseInt(senderHex.slice(4,6),16)/255,a:1});
+    }
     const bubbleNode=view.getNode(path);
     if(bubbleNode){this.bubbleMotion={node:bubbleNode,x:bubbleNode.x,y:bubbleNode.y,kind:getBubbleMoveType(type,Number(e.BubbleMove||0)),seed:e.EpisodeUid^e.Uid};this.tickBubble();}
     this.body.reveal(s.visibleCharacters);

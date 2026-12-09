@@ -1,4 +1,4 @@
-import {Assets, Container, Geometry, Mesh, Program, Shader, type Texture, type IDestroyOptions, type Renderer} from 'pixi.js';
+import {Assets, Container, Geometry, Graphics, Mesh, Program, Shader, type Texture, type IDestroyOptions, type Renderer} from 'pixi.js';
 import {parseText, type TextSpan} from './model.ts';
 
 export interface TmpGlyphMetrics {m_Width:number;m_Height:number;m_HorizontalBearingX:number;m_HorizontalBearingY:number;m_HorizontalAdvance:number}
@@ -20,7 +20,11 @@ export interface TmpTextOptions {
   width:number;fontSize:number;align?:'left'|'center'|'right';lineHeight?:number;color?:number;
   fontName?:string;fallbackOrder?:string[];kerning?:boolean;characterSpacing?:number;lineSpacing?:number;
 }
-export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial}
+export interface TmpVertexGradient {
+  topLeft:[number,number,number,number];topRight:[number,number,number,number];
+  bottomLeft:[number,number,number,number];bottomRight:[number,number,number,number];
+}
+export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial;vertexGradient?:TmpVertexGradient}
 interface IndexedFont {record:TmpFontRecord;characters:Map<number,TmpCharacter>;glyphs:Map<number,TmpGlyph>;pairs:Map<string,Pair>}
 
 /** All metrics come from the shipped TMP tables. No canvas measurement or browser font fallback. */
@@ -63,7 +67,8 @@ export class TmpFontLibrary {
 export interface TmpPlacedGlyph {
   text:string;codePoint:number;fontName:string;glyphIndex:number;atlasIndex:number;graphemeIndex:number;
   x:number;y:number;width:number;height:number;advance:number;scale:number;baseline:number;line:number;pointSize:number;
-  uv:{left:number;top:number;right:number;bottom:number};color:number;alpha:number;bold:boolean;italic:boolean;italicShear:number;missing:boolean;
+  uv:{left:number;top:number;right:number;bottom:number};color:number;alpha:number;bold:boolean;italic:boolean;
+  underline?:boolean;strikethrough?:boolean;italicShear:number;missing:boolean;
 }
 export interface TmpLine {text:string;x:number;y:number;width:number;height:number;baseline:number}
 export interface TmpLayout {glyphs:TmpPlacedGlyph[];lines:TmpLine[];measuredWidth:number;measuredHeight:number;graphemeCount:number;diagnostics:TmpDiagnostic[]}
@@ -86,7 +91,7 @@ export function layoutTmpText(source:TmpFontLibrary|TmpFontFile|TmpFontRecord,ra
   const diagnostics:TmpDiagnostic[]=[],seen=new Set<string>();
   const diagnose=(d:TmpDiagnostic)=>{const key=d.code+':'+d.codePoint+':'+d.fontName;if(!seen.has(key)){diagnostics.push(d);seen.add(key);}};
   if(!options.fallbackOrder&&!library.source.fallbackOrder)diagnose({code:'fallback-chain-unverified',message:'Fallback order is an explicit web policy; serialized TMP fallback tables are empty.'});
-  for(const match of raw.matchAll(/<\/?([\w-]+)[^>]*>/g))if(!['color','size','b','i','alpha','br'].includes(match[1].toLowerCase()))diagnose({code:'unsupported-rich-text',message:'Unsupported TMP rich text tag: '+match[1]});
+  for(const match of raw.matchAll(/<\/?([\w-]+)[^>]*>/g))if(!['color','size','b','i','u','s','alpha','align','indent','br'].includes(match[1].toLowerCase()))diagnose({code:'unsupported-rich-text',message:'Unsupported TMP rich text tag: '+match[1]});
   const paragraphs:Token[][]=[[]];let graphemeCount=0;
   for(const span of parseText(raw,options.fontSize))for(const {segment} of new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(span.text)){
     if(segment==='\n'||segment==='\r\n'){paragraphs.push([]);continue;}
@@ -129,7 +134,10 @@ export function layoutTmpText(source:TmpFontLibrary|TmpFontFile|TmpFontRecord,ra
     const ascent=Math.max(main.record.data.m_FaceInfo.m_AscentLine*naturalScale,...line.map(t=>(t.resolved?.font.record.data.m_FaceInfo.m_AscentLine??0)*t.scale));
     const naturalHeight=Math.max(main.record.data.m_FaceInfo.m_LineHeight*naturalScale,...line.map(t=>(t.resolved?.font.record.data.m_FaceInfo.m_LineHeight??0)*t.scale));
     const height=(options.lineHeight===undefined?naturalHeight:Math.max(options.fontSize,...line.map(t=>options.fontSize*t.span.scale))*options.lineHeight)+(lineIndex<wrapped.length-1?(options.lineSpacing??0)*options.fontSize*.01:0);
-    const total=Math.max(0,lineWidth(line)),origin=options.align==='center'?(width-total)/2:options.align==='right'?width-total:0,baseline=y+ascent;
+    const lineAlign=line.find(t=>t.span.align)?.span.align??options.align;
+    const indentSpec=line.find(t=>t.span.indent)?.span.indent;
+    const indentPx=indentSpec?(indentSpec.unit==='%'?width*indentSpec.value/100:indentSpec.unit==='em'?options.fontSize*indentSpec.value:indentSpec.value):0;
+    const total=Math.max(0,lineWidth(line)),origin=(lineAlign==='center'?(width-total)/2:lineAlign==='right'?width-total:0)+indentPx,baseline=y+ascent;
     lines.push({text:line.map(t=>t.text).join(''),x:origin,y,width:total,height,baseline});let x=origin;
     for(const [i,token] of line.entries()){
       const {resolved,span,scale}=token,font=resolved?.font.record.data,metric=resolved?.glyph.m_Metrics,pad=font?.m_AtlasPadding??0;
@@ -145,6 +153,7 @@ export function layoutTmpText(source:TmpFontLibrary|TmpFontFile|TmpFontRecord,ra
         uv:{left:(rect.m_X-pad)/atlasWidth,top:(atlasHeight-rect.m_Y-rect.m_Height-pad)/atlasHeight,
           right:(rect.m_X+rect.m_Width+pad)/atlasWidth,bottom:(atlasHeight-rect.m_Y+pad)/atlasHeight},
         color:span.colorExplicit?span.color:(options.color??0x323232),alpha:span.alpha,bold:span.bold,italic:span.italic,
+        underline:span.underline,strikethrough:span.strikethrough,
         italicShear:span.italic?(font?.italicStyle??0)/100:0,missing:!resolved});
       x+=advance;
     }
@@ -166,38 +175,66 @@ export function tmpMaterialParameters(material:TmpMaterial={}){
   const number=(key:string,value:number)=>floats.get(key)??value;
   const color=(key:string,value:number[])=>{const c=colors.get(key);return c?[c.r,c.g,c.b,c.a]:value;};
   const keywords=material.m_ValidKeywords??[];
-  return {faceColor:color('_FaceColor',[1,1,1,1]),outlineColor:color('_OutlineColor',[0,0,0,1]),underlayColor:color('_UnderlayColor',[0,0,0,.5]),
+  const underlayInner=keywords.includes('UNDERLAY_INNER');
+  const underlayEnabled=keywords.includes('UNDERLAY_ON')||underlayInner;
+  const glowEnabled=keywords.includes('GLOW_ON');
+  return {
+    faceColor:color('_FaceColor',[1,1,1,1]),outlineColor:color('_OutlineColor',[0,0,0,1]),
+    underlayColor:color('_UnderlayColor',[0,0,0,.5]),glowColor:color('_GlowColor',[0,1,0,.5]),
     faceDilate:number('_FaceDilate',0),outlineWidth:keywords.includes('OUTLINE_ON')?number('_OutlineWidth',0):0,outlineSoftness:number('_OutlineSoftness',0),
     weightNormal:number('_WeightNormal',0),weightBold:number('_WeightBold',.75),gradientScale:number('_GradientScale',5),
-    ratioA:number('_ScaleRatioA',1),ratioC:number('_ScaleRatioC',1),underlayEnabled:keywords.includes('UNDERLAY_ON'),
+    ratioA:number('_ScaleRatioA',1),ratioB:number('_ScaleRatioB',1),ratioC:number('_ScaleRatioC',1),
+    underlayEnabled,underlayInner,
     underlayDilate:number('_UnderlayDilate',0),underlaySoftness:number('_UnderlaySoftness',0),underlayOffsetX:number('_UnderlayOffsetX',0),underlayOffsetY:number('_UnderlayOffsetY',0),
-    unsupportedKeywords:keywords.filter(k=>!['UNDERLAY_ON','OUTLINE_ON'].includes(k))};
+    glowEnabled,glowOffset:number('_GlowOffset',0),glowInner:number('_GlowInner',.05),glowOuter:number('_GlowOuter',.05),glowPower:number('_GlowPower',.75),
+    unsupportedKeywords:keywords.filter(k=>!['UNDERLAY_ON','UNDERLAY_INNER','OUTLINE_ON','GLOW_ON'].includes(k)),
+  };
 }
 
 const vertex=`#version 100
 precision highp float;
-attribute vec2 aVertexPosition;attribute vec2 aTextureCoord;
+attribute vec2 aVertexPosition;attribute vec2 aTextureCoord;attribute vec4 aVertexColor;
 uniform mat3 translationMatrix;uniform mat3 projectionMatrix;
-varying vec2 vTextureCoord;
-void main(){vTextureCoord=aTextureCoord;gl_Position=vec4((projectionMatrix*translationMatrix*vec3(aVertexPosition,1.0)).xy,0.0,1.0);}`;
+varying vec2 vTextureCoord;varying vec4 vVertexColor;
+void main(){vTextureCoord=aTextureCoord;vVertexColor=aVertexColor;gl_Position=vec4((projectionMatrix*translationMatrix*vec3(aVertexPosition,1.0)).xy,0.0,1.0);}`;
 const fragment=`#version 100
 #extension GL_OES_standard_derivatives : enable
 precision mediump float;
-varying vec2 vTextureCoord;uniform sampler2D uSampler;
-uniform vec4 uTextColor;uniform vec4 uFaceColor;uniform vec4 uOutlineColor;uniform vec4 uUnderlayColor;
+varying vec2 vTextureCoord;varying vec4 vVertexColor;uniform sampler2D uSampler;
+uniform vec4 uTextColor;uniform vec4 uFaceColor;uniform vec4 uOutlineColor;uniform vec4 uUnderlayColor;uniform vec4 uGlowColor;
 uniform vec2 uUnderlayOffset;uniform float uFaceThreshold;uniform float uOutlineWidth;uniform float uSoftness;
-uniform float uUnderlayThreshold;uniform float uUnderlaySoftness;uniform float uUnderlayEnabled;uniform float uWorldAlpha;
-float coverage(float d,float threshold,float softness){return clamp((d-threshold)/max(fwidth(d)*(1.0+softness),0.0001)+0.5,0.0,1.0);}
-void main(){float d=texture2D(uSampler,vTextureCoord).a;
-float face=coverage(d,uFaceThreshold,uSoftness),outline=coverage(d,uFaceThreshold-uOutlineWidth,uSoftness);
-vec4 fill=vec4(uFaceColor.rgb*uTextColor.rgb,uFaceColor.a*uTextColor.a);
-vec4 edge=vec4(uOutlineColor.rgb,uOutlineColor.a*uTextColor.a);
-float fa=face*fill.a,ea=max(0.0,outline-face)*edge.a;
-vec4 result=vec4(fill.rgb*fa+edge.rgb*ea,fa+ea);
-if(uUnderlayEnabled>0.5){float ud=texture2D(uSampler,vTextureCoord-uUnderlayOffset).a;
-float ua=coverage(ud,uUnderlayThreshold,uUnderlaySoftness)*uUnderlayColor.a*uTextColor.a;
-result+=vec4(uUnderlayColor.rgb*ua,ua)*(1.0-result.a);}
-gl_FragColor=result*uWorldAlpha;}`;
+uniform float uUnderlayThreshold;uniform float uUnderlaySoftness;uniform float uUnderlayMode;
+uniform float uGlowEnabled;uniform float uGlowOffset;uniform float uGlowInner;uniform float uGlowOuter;uniform float uGlowPower;
+uniform float uWorldAlpha;
+float coverage(float d,float threshold,float softness){
+  float fw=max(fwidth(d),0.0001);
+  return clamp((d-threshold)/(fw+softness*0.5)+0.5,0.0,1.0);
+}
+void main(){
+  float d=texture2D(uSampler,vTextureCoord).a;
+  vec4 tint=uTextColor*vVertexColor;
+  float face=coverage(d,uFaceThreshold,uSoftness),outline=coverage(d,uFaceThreshold-uOutlineWidth,uSoftness);
+  vec4 fill=vec4(uFaceColor.rgb*tint.rgb,uFaceColor.a*tint.a);
+  vec4 edge=vec4(uOutlineColor.rgb,uOutlineColor.a*tint.a);
+  float fa=face*fill.a,ea=max(0.0,outline-face)*edge.a;
+  vec4 result=vec4(fill.rgb*fa+edge.rgb*ea,fa+ea);
+  if(uUnderlayMode>0.5&&uUnderlayMode<1.5){
+    float ud=texture2D(uSampler,vTextureCoord-uUnderlayOffset).a;
+    float ua=coverage(ud,uUnderlayThreshold,uUnderlaySoftness)*uUnderlayColor.a*tint.a;
+    result+=vec4(uUnderlayColor.rgb*ua,ua)*(1.0-result.a);
+  }else if(uUnderlayMode>1.5){
+    float ud=texture2D(uSampler,vTextureCoord-uUnderlayOffset).a;
+    float ia=(1.0-coverage(ud,uUnderlayThreshold,uUnderlaySoftness))*face*uUnderlayColor.a*tint.a;
+    result.rgb=mix(result.rgb,uUnderlayColor.rgb*result.a,ia);
+  }
+  if(uGlowEnabled>0.5){
+    float gd=d-(0.5+uGlowOffset);
+    float ge=gd<0.0?max(uGlowOuter,0.0001):max(uGlowInner,0.0001);
+    float ga=pow(clamp(1.0-abs(gd)/ge,0.0,1.0),max(uGlowPower,0.001))*uGlowColor.a*tint.a;
+    result+=vec4(uGlowColor.rgb*ga,ga)*(1.0-result.a);
+  }
+  gl_FragColor=result*uWorldAlpha;
+}`;
 
 /** #version keeps Pixi 7 from inserting precision before an ESSL1 extension directive. */
 export function tmpShaderSources(version:1|2){
@@ -233,6 +270,7 @@ export class TmpTextBox extends Container {
   private options:TmpTextBoxOptions;
   private textures=new Map<string,Texture>();
   private meshes:{mesh:Mesh<TmpSdfShader>;shader:TmpSdfShader;geometry:Geometry;index:number;baseColor:number[];pointSize:number}[]=[];
+  private decorations:{graphic:Graphics;index:number}[]=[];
   private revealCount=Infinity;
   private lastKey='';
   private dead=false;
@@ -256,7 +294,11 @@ export class TmpTextBox extends Container {
     else{this.options.material=material;this.options.materialKey=undefined;}
     this.lastKey='';this.renderGlyphs();
   }
-  reveal(count:number){this.revealCount=Math.max(0,count);for(const glyph of this.meshes)glyph.mesh.visible=glyph.index<this.revealCount;}
+  reveal(count:number){
+    this.revealCount=Math.max(0,count);
+    for(const glyph of this.meshes)glyph.mesh.visible=glyph.index<this.revealCount;
+    for(const dec of this.decorations)dec.graphic.visible=dec.index<this.revealCount;
+  }
   modulateGlyphs(sample:(index:number,count:number,pointSize:number)=>{color:readonly number[];offsetY?:number}){
     for(const glyph of this.meshes){const v=sample(glyph.index,this.graphemeCount,glyph.pointSize);
       glyph.shader.uniforms.uTextColor=glyph.baseColor.map((c,i)=>c*v.color[i]);glyph.mesh.y=v.offsetY??0;
@@ -264,10 +306,15 @@ export class TmpTextBox extends Container {
   }
   private clearGlyphs(){
     for(const entry of this.meshes){entry.mesh.destroy();entry.geometry.destroy();entry.shader.destroy();}
-    this.meshes=[];
+    for(const dec of this.decorations)dec.graphic.destroy();
+    this.meshes=[];this.decorations=[];
   }
   private renderGlyphs(){
     this.clearGlyphs();if(!this.layout||this.dead)return;
+    const vg=this.options.vertexGradient;
+    const cornerColors=vg
+      ?new Float32Array([...vg.topLeft,...vg.topRight,...vg.bottomRight,...vg.bottomLeft])
+      :new Float32Array([1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1]);
     for(const glyph of this.layout.glyphs){
       if(glyph.missing||!glyph.width||!glyph.height)continue;
       const font=this.library.fonts.get(glyph.fontName)!,url=font.record.atlasUrls[glyph.atlasIndex],texture=this.textures.get(url);
@@ -278,16 +325,33 @@ export class TmpTextBox extends Container {
       for(const keyword of params.unsupportedKeywords)if(!this.diagnostics.some(d=>d.code==='unsupported-material-'+keyword))this.diagnostics.push({code:'unsupported-material-'+keyword,message:'TMP material keyword has no renderer implementation: '+keyword});
       const weight=(glyph.bold?params.weightBold:params.weightNormal)/4;
       const textColor=[((glyph.color>>16)&255)/255,((glyph.color>>8)&255)/255,(glyph.color&255)/255,glyph.alpha];
-      const shader=new TmpSdfShader(Program.from(vertex,fragment),{uSampler:texture,uTextColor:textColor,uFaceColor:params.faceColor,uOutlineColor:params.outlineColor,
-        uUnderlayColor:params.underlayColor,uFaceThreshold:.5-(params.faceDilate+weight)*params.ratioA*.5,uOutlineWidth:params.outlineWidth*params.ratioA*.5,
-        uSoftness:params.outlineSoftness*params.gradientScale*params.ratioA,uUnderlayThreshold:.5-(params.underlayDilate*params.ratioC+weight*params.ratioA)*.5,
-        uUnderlaySoftness:params.underlaySoftness*params.gradientScale*params.ratioC,uUnderlayEnabled:params.underlayEnabled?1:0,uWorldAlpha:1,
-        uUnderlayOffset:[params.underlayOffsetX*params.ratioC*params.gradientScale/font.record.data.m_AtlasWidth,-params.underlayOffsetY*params.ratioC*params.gradientScale/font.record.data.m_AtlasHeight]});
+      const underlayMode=params.underlayInner?2:params.underlayEnabled?1:0;
+      const shader=new TmpSdfShader(Program.from(vertex,fragment),{
+        uSampler:texture,uTextColor:textColor,uFaceColor:params.faceColor,uOutlineColor:params.outlineColor,
+        uUnderlayColor:params.underlayColor,uGlowColor:params.glowColor,
+        uFaceThreshold:.5-(params.faceDilate+weight)*params.ratioA*.5,uOutlineWidth:params.outlineWidth*params.ratioA*.5,
+        uSoftness:params.outlineSoftness*params.ratioA,
+        uUnderlayThreshold:.5-(params.underlayDilate*params.ratioC+weight*params.ratioA)*.5,
+        uUnderlaySoftness:params.underlaySoftness*params.ratioC,uUnderlayMode:underlayMode,
+        uGlowEnabled:params.glowEnabled?1:0,uGlowOffset:params.glowOffset*params.ratioB*.5,
+        uGlowInner:params.glowInner*params.ratioB*.5,uGlowOuter:params.glowOuter*params.ratioB*.5,uGlowPower:params.glowPower,
+        uWorldAlpha:1,
+        uUnderlayOffset:[params.underlayOffsetX*params.ratioC*params.gradientScale/font.record.data.m_AtlasWidth,-params.underlayOffsetY*params.ratioC*params.gradientScale/font.record.data.m_AtlasHeight],
+      });
       const {x,y,width,height,uv}=glyph,topShear=(glyph.baseline-y)*glyph.italicShear,bottomShear=(glyph.baseline-y-height)*glyph.italicShear;
       const geometry=new Geometry().addAttribute('aVertexPosition',new Float32Array([x+topShear,y,x+width+topShear,y,x+width+bottomShear,y+height,x+bottomShear,y+height]),2)
-        .addAttribute('aTextureCoord',new Float32Array([uv.left,uv.top,uv.right,uv.top,uv.right,uv.bottom,uv.left,uv.bottom]),2).addIndex([0,1,2,0,2,3]);
+        .addAttribute('aTextureCoord',new Float32Array([uv.left,uv.top,uv.right,uv.top,uv.right,uv.bottom,uv.left,uv.bottom]),2)
+        .addAttribute('aVertexColor',cornerColors,4).addIndex([0,1,2,0,2,3]);
       const mesh=new TmpGlyphMesh(geometry,shader);mesh.eventMode='none';mesh.visible=glyph.graphemeIndex<this.revealCount;this.addChild(mesh);
       this.meshes.push({mesh,shader,geometry,index:glyph.graphemeIndex,baseColor:textColor,pointSize:glyph.pointSize});
+      if(glyph.underline||glyph.strikethrough){
+        const thickness=Math.max(1.5,glyph.pointSize*.065);
+        const g=new Graphics();g.eventMode='none';g.beginFill(glyph.color,glyph.alpha);
+        if(glyph.underline)g.drawRect(x,glyph.baseline+thickness*1.2,Math.max(glyph.advance,width),thickness);
+        if(glyph.strikethrough)g.drawRect(x,glyph.baseline-glyph.pointSize*.32,Math.max(glyph.advance,width),thickness);
+        g.endFill();g.visible=glyph.graphemeIndex<this.revealCount;this.addChild(g);
+        this.decorations.push({graphic:g,index:glyph.graphemeIndex});
+      }
     }
   }
   override destroy(options?:boolean|IDestroyOptions){this.dead=true;this.clearGlyphs();this.textures.clear();super.destroy(options);}

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cameraTarget, characterTransform, parseText, wrapGlyphs } from '../src/render/model.ts';
+import { cameraTarget, characterTransform, parseText, rgbaToHex, scenarioTextColor, wrapGlyphs } from '../src/render/model.ts';
+import { tmpMaterialParameters, tmpShaderSources } from '../src/render/tmp-text.ts';
 
 test('eye zoom uses the native presets and logical target units',()=>{
   const result=cameraTarget({x:0,y:0,scaleX:1,scaleY:1,rotation:0},9,1.5,1);
@@ -23,4 +24,28 @@ test('rich text preserves nested color and relative size without displaying tags
 test('line layout keeps graphemes intact and respects authored newlines',()=>{
   const lines=wrapGlyphs(parseText('甲🌳乙\n丙'),2,()=>1);
   assert.deepEqual(lines.map(l=>l.map(g=>g.text).join('')),['甲🌳','乙','丙']);
+});
+test('TMP rich text supports extended named colors, shorthand hex, u/s/align/indent and explicit color flag',()=>{
+  const spans=parseText('<color=orange>橙</color><#0f0>绿</color><u>底</u><s>删</s><align=right><indent=15%>右</indent></align><color=#323232>灰</color>');
+  assert.equal(spans[0].color,0xffa500);assert.equal(spans[0].colorExplicit,true);
+  assert.equal(spans[1].color,0x00ff00);assert.equal(spans[1].colorExplicit,true);
+  assert.equal(spans[2].underline,true);
+  assert.equal(spans[3].strikethrough,true);
+  assert.equal(spans[4].align,'right');assert.deepEqual(spans[4].indent,{value:15,unit:'%'});
+  assert.equal(spans[5].color,0x323232);assert.equal(spans[5].colorExplicit,true);
+  assert.equal(scenarioTextColor(0,rgbaToHex({r:0.831,g:0.831,b:0.831})),0xd4d4d4);
+  assert.equal(scenarioTextColor(1,0xd4d4d4),0xed8bfc);
+});
+test('TMP material parameters support OUTLINE_ON, UNDERLAY_ON, UNDERLAY_INNER, and GLOW_ON with WebGL1/2 shaders',()=>{
+  const glow=tmpMaterialParameters({
+    m_ValidKeywords:['UNDERLAY_INNER','GLOW_ON','OUTLINE_ON'],
+    m_SavedProperties:{m_Floats:[['_OutlineWidth',0.2],['_GlowPower',0.5],['_GlowOuter',0.3]]},
+  });
+  assert.equal(glow.underlayEnabled,true);assert.equal(glow.underlayInner,true);
+  assert.equal(glow.glowEnabled,true);assert.equal(glow.outlineWidth,0.2);
+  assert.deepEqual(glow.unsupportedKeywords,[]);
+  const noOut=tmpMaterialParameters({m_ValidKeywords:['UNDERLAY_ON'],m_SavedProperties:{m_Floats:[['_OutlineWidth',0.3]]}});
+  assert.equal(noOut.outlineWidth,0);
+  const s1=tmpShaderSources(1),s2=tmpShaderSources(2);
+  assert.ok(s1.fragment.includes('uGlowEnabled')&&s2.fragment.includes('in vec4 vVertexColor'));
 });
