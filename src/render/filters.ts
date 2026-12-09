@@ -382,7 +382,7 @@ function createTrailRibbon(texture:Texture,uvs:Float32Array,indices:Uint16Array,
   const shader=Shader.from(trailVertex,trailFragment,{uSampler:texture});
   const view=new Mesh(geometry,shader,undefined,DRAW_MODES.TRIANGLES);
   view.eventMode='none';
-  return {view,geometry,shader,positions,colors,dispose:()=>{view.destroy({children:true,texture:false,baseTexture:false});geometry.destroy();shader.destroy();}};
+  return {view,geometry,shader,positions,colors,dispose:()=>{view.destroy({children:true,texture:false,baseTexture:false});}};
 }
 
 export async function createFilterParticlePlayback(definition:FilterDefinition,options:{forceLoop?:boolean}={}):Promise<FilterPlayback>{
@@ -455,7 +455,7 @@ export async function createFilterParticlePlayback(definition:FilterDefinition,o
         if('view' in sprite){sprite.view.visible=true;sprite.update(p,texture,textures);canvas(sprite.view,p);}continue;
       }
       if(p.mesh){
-        let mesh:SimpleMesh|undefined=sprite instanceof SimpleMesh&&sprite.vertices.length===p.mesh.positions.length&&sprite.indices.length===p.mesh.indices.length?sprite:undefined;
+        let mesh:SimpleMesh|undefined=sprite instanceof SimpleMesh&&sprite.vertices?.length===p.mesh.positions.length&&sprite.geometry.getIndex()?.data?.length===p.mesh.indices.length?sprite:undefined;
         if(sprite&&!mesh){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}
         if(!mesh){mesh=new SimpleMesh(texture,new Float32Array(p.mesh.positions),new Float32Array(p.mesh.uvs),new Uint16Array(p.mesh.indices),DRAW_MODES.TRIANGLES);mesh.eventMode='none';view.addChild(mesh);sprites[i]=mesh;}
         else{mesh.vertices=new Float32Array(p.mesh.positions);mesh.uvs=new Float32Array(p.mesh.uvs);mesh.texture=texture;}
