@@ -1,6 +1,11 @@
 export interface CameraState {x:number;y:number;scaleX:number;scaleY:number;rotation:number}
 /** CN1.7 GetScenarioTextColor: Hidden wins over the text-style default. */
 export function scenarioTextColor(dialogueEventType:number,ordinaryColor:number):number{return dialogueEventType===1?0xed8bfc:ordinaryColor;}
+export function rgbaToHex(color?:{r?:number;g?:number;b?:number},fallback=0x333333):number{
+  if(!color||!Number.isFinite(color.r)||!Number.isFinite(color.g)||!Number.isFinite(color.b))return fallback;
+  const ch=(v:number)=>Math.round(Math.max(0,Math.min(1,v))*255);
+  return (ch(color.r!)<<16)|(ch(color.g!)<<8)|ch(color.b!);
+}
 const zooms:Record<number,number>={5:1.5,6:2,7:2.25,8:2.75,9:3};
 export function cameraTarget(previous:CameraState,type:number,x:number,y:number,value=0):CameraState {
   const out={...previous};
@@ -33,9 +38,9 @@ export function characterTransform(slot:number,id:number,options:{x?:number;y?:n
     y:Math.abs(options.y??0)<1e-6?(id===20002?-10:-605):options.y!,
     scaleX:s*(options.flip?-1:1),scaleY:s};
 }
-export interface TextSpan {text:string;color:number;scale:number;alpha:number;bold:boolean;italic:boolean}
+export interface TextSpan {text:string;color:number;colorExplicit?:boolean;scale:number;alpha:number;bold:boolean;italic:boolean}
 export function parseText(raw:string,baseSize=52):TextSpan[]{
-  const defaults={color:0x323232,scale:1,alpha:1,bold:false,italic:false};
+  const defaults={color:0x323232,colorExplicit:false,scale:1,alpha:1,bold:false,italic:false};
   let style={...defaults};const stack:{tag:string;style:typeof style}[]=[];const result:TextSpan[]=[];
   const regex=/<[^>]*>|[^<]+/g;
   for(const match of raw.matchAll(regex)){
@@ -51,7 +56,7 @@ export function parseText(raw:string,baseSize=52):TextSpan[]{
     if(tag==='color'){
       const named:Record<string,string>={red:'ff0000',green:'008000',blue:'0000ff',white:'ffffff',black:'000000',yellow:'ffff00'};
       const hex=(named[value.toLowerCase()]??value.replace('#',''));
-      if(/^[a-f\d]{6}(?:[a-f\d]{2})?$/i.test(hex)){style.color=parseInt(hex.slice(0,6),16);if(hex.length===8)style.alpha=parseInt(hex.slice(6),16)/255;}
+      if(/^[a-f\d]{6}(?:[a-f\d]{2})?$/i.test(hex)){style.color=parseInt(hex.slice(0,6),16);style.colorExplicit=true;if(hex.length===8)style.alpha=parseInt(hex.slice(6),16)/255;}
     }else if(tag==='size'){const n=parseFloat(value);if(Number.isFinite(n)&&n>0)style.scale=value.endsWith('%')?n/100:n/baseSize;}
     else if(tag==='alpha'){style.alpha=parseInt(value.replace('#',''),16)/255;}
     else if(tag==='b')style.bold=true;else style.italic=true;

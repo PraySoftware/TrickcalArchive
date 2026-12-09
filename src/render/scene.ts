@@ -7,7 +7,7 @@ import type {MindRevertAnimation} from '../ui/mind-button-motion.ts';
 import {MindEffects,type MindEffectsDefinition} from './mind-effects.ts';
 import {StoryPlayer,eventPath,inheritedState,type StorySnapshot,type DialogueEvent} from '../engine/story.ts';
 import {AudioDirector} from '../engine/audio.ts';
-import {characterTransform,scenarioTextColor,type CameraState} from './model.ts';
+import {characterTransform,rgbaToHex,scenarioTextColor,type CameraState} from './model.ts';
 import {CameraTimeline} from './camera.ts';
 import {TransitionLayer,type TransitionData} from './transitions.ts';
 import {TmpTextBox,TmpFontLibrary,layoutTmpText,type TmpFontFile} from './tmp-text.ts';
@@ -475,25 +475,19 @@ export class StoryScene {
     if(type===6){
       this.currentBodyPath=path+'/Axis/Text';
       view.setText(this.currentBodyPath,formatInfoText(s.text));
-      const infoStyle=this.options.layout.texts.find(t=>t.path===this.currentBodyPath);
-      const infoMaterial=infoStyle?.materialKey?this.options.tmpFonts.textMaterials?.[infoStyle.materialKey as string]?.data:undefined;
-      const infoText=view.getNode(this.currentBodyPath)?.children.find(c=>c instanceof TmpTextBox) as TmpTextBox|undefined;
-      // This custom location preset has a near-white underlay in the native banner.
-      if(infoText&&infoMaterial)infoText.setMaterial(infoMaterial);
       view.rebuildLayout(path+'/Axis');
       this.body.visible=false;this.tickPresentation(s);return;
     }
     const manga=key.startsWith('MangaText/'),narration=type===12;
     const behindText=Number(e.DialogueEventType)===1&&['FixText/NormalText','FixText/ClearText','MangaText/MangaNormalText'].includes(key);
-    const sourceTextPath=path+(manga?(narration?'/Text':behindText?'/Base/BehindText':'/Base/Text'):behindText?'/BehindText':'/Text');
+    const sourceTextPath=path+(manga?(narration?'/Text':behindText?'/Base/BehindText':'/Base/Text'):[16,19].includes(type)?'/Desc':behindText?'/BehindText':'/Text');
     const sourceText=this.options.layout.texts.find(t=>t.path===sourceTextPath),sourceStyle=sourceText?.style;
     const size=nativeTextFontSize(Number(sourceStyle?.m_fontSize??52),Number(e.TextSize));
     this.body.setTypography({fontName:sourceStyle?.fontName??this.body.library.fontNameForKey(sourceText?.fontKey)??'SystemFontOthers',characterSpacing:sourceStyle?.m_characterSpacing??0,lineSpacing:sourceStyle?.m_lineSpacing??0,kerning:sourceStyle?.m_enableKerning!==0});
     const contentWidth=manga?(narration?532:714):type===7?(view.getRect(sourceTextPath)?.width??808):[14,15,16,19].includes(type)?this.width-360:1334;
     const align=sourceStyle?.m_HorizontalAlignment===1?'left':sourceStyle?.m_HorizontalAlignment===4?'right':'center';
-    const textColor=scenarioTextColor(Number(e.DialogueEventType),type===13||[14,15].includes(type)?0xffffff:0x323232);
-    const outlined=type===13||[14,15].includes(type);
-    this.body.setOutline(outlined?.25:0,textColor===0xffffff?[0,0,0,1]:[1,1,1,1]);
+    const ordinaryColor=rgbaToHex(sourceStyle?.m_fontColor as {r?:number;g?:number;b?:number}|undefined,type===13||[14,15].includes(type)?0xffffff:0x333333);
+    const textColor=scenarioTextColor(Number(e.DialogueEventType),ordinaryColor);
     this.body.visible=true;this.body.setText(s.text,contentWidth,size,align,undefined,textColor);
     let textPath=sourceTextPath;
     if(['FixText/NormalText','FixText/ClearText'].includes(key)){view.setActive(path+'/Text',!behindText);view.setActive(path+'/BehindText',behindText);}
@@ -545,7 +539,7 @@ export class StoryScene {
     else{view.addChild(this.body);this.body.position.set((this.width-contentWidth)/2,this.height-this.body.measuredHeight-170);this.diagnostics.push(`未匹配文字节点 ${textPath}`);}
     const nameKey=this.options.manifest.historyPortraits?.units[String(e.Sender)]?.nameKey;
     const sender=e.SenderName==='Player'?this.options.playerName:(this.options.player.episode.texts[String(e.SenderName)]??this.options.player.episode.texts[String(nameKey)]??this.options.manifest.characters[String(e.Sender)]?.displayName??'');
-    view.setText(path+'/Sender/Text',sender);view.setText(path+'/Text/NamePlate/Text',sender);
+    view.setText(path+'/Sender/Text',sender);view.setText(path+'/Sender/NameText',sender);view.setText(path+'/Text/NamePlate/Text',sender);
     if(type===7){
       view.setText(path+'/HeroHead/NamePlate/Text',sender);
       view.rebuildLayout(path+'/HeroHead/NamePlate');

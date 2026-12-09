@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {layoutTmpText, TmpFontLibrary, tmpFallbackMaterial, tmpMaterialParameters, tmpShaderSources, type TmpFontFile} from '../src/render/tmp-text.ts';
+import {rgbaToHex, scenarioTextColor} from '../src/render/model.ts';
 
 const data=JSON.parse(readFileSync(new URL('../public/data/fonts.json',import.meta.url),'utf8')) as TmpFontFile;
 const fonts=new TmpFontLibrary(data);
@@ -143,4 +144,34 @@ test('bold spacing and italic slant use the serialized font style values',()=>{
   const result=layoutTmpText(fonts,'<b>序</b><i>章</i>',{width:500,fontSize:28});
   assert.equal(result.glyphs[0].advance,28*1.07);
   assert.equal(result.glyphs[1].italicShear,.35);
+});
+
+test('unaliased dialogue materials keep their native underlay presets under builtin runtime aliases',()=>{
+  const dialogueBlackKey=Object.entries(data.textMaterials!).find(([,v])=>v.data.m_Name==='SystemFont_Z_Dialogue_Black')?.[0];
+  assert.ok(dialogueBlackKey);
+  const runtime=new TmpFontLibrary({...data,textMaterials:{...data.textMaterials,
+    nativeDefault:{data:{m_Name:'Builtin_SystemFont Material',m_ValidKeywords:[]}},
+    nativeOutline:{data:{m_Name:'Builtin_SystemFont_Outlined',m_ValidKeywords:['UNDERLAY_ON']}}},
+    materialNameAliases:{SystemFont_Outlined:'nativeOutline'},materialFallbackKey:'nativeDefault'});
+  const preserved=runtime.materialForKey(dialogueBlackKey);
+  assert.equal(preserved?.m_Name,'SystemFont_Z_Dialogue_Black');
+  assert.equal(tmpMaterialParameters(preserved!).underlayEnabled,true);
+  assert.equal(runtime.materialForKey('missing')?.m_Name,'Builtin_SystemFont Material');
+});
+
+test('explicit #323232 rich-text color is preserved even when the default style color is white',()=>{
+  const result=layoutTmpText(fonts,'白<color=#323232>深</color>白',{width:500,fontSize:28,color:0xffffff});
+  assert.deepEqual(result.glyphs.map(g=>g.color),[0xffffff,0x323232,0xffffff]);
+});
+
+test('outline width is gated by the TMP OUTLINE_ON keyword',()=>{
+  assert.equal(tmpMaterialParameters({m_ValidKeywords:[],m_SavedProperties:{m_Floats:[['_OutlineWidth',.3]]}}).outlineWidth,0);
+  assert.equal(tmpMaterialParameters({m_ValidKeywords:['OUTLINE_ON'],m_SavedProperties:{m_Floats:[['_OutlineWidth',.3]]}}).outlineWidth,.3);
+});
+
+test('source prefab m_fontColor converts to exact dialogue colors and Hidden still overrides it',()=>{
+  const narration=rgbaToHex({r:0.8313725590705872,g:0.8313725590705872,b:0.8313725590705872});
+  assert.equal(narration,0xd4d4d4);
+  assert.equal(scenarioTextColor(0,narration),0xd4d4d4);
+  assert.equal(scenarioTextColor(1,narration),0xed8bfc);
 });

@@ -20,7 +20,7 @@ export interface TmpTextOptions {
   width:number;fontSize:number;align?:'left'|'center'|'right';lineHeight?:number;color?:number;
   fontName?:string;fallbackOrder?:string[];kerning?:boolean;characterSpacing?:number;lineSpacing?:number;
 }
-export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial;outline?:number;outlineColor?:[number,number,number,number]}
+export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial}
 interface IndexedFont {record:TmpFontRecord;characters:Map<number,TmpCharacter>;glyphs:Map<number,TmpGlyph>;pairs:Map<string,Pair>}
 
 /** All metrics come from the shipped TMP tables. No canvas measurement or browser font fallback. */
@@ -43,8 +43,11 @@ export class TmpFontLibrary {
   materialForKey(key:string|undefined){
     const original=key?this.source.textMaterials?.[key]?.data:undefined;
     const replacement=this.source.materialNameAliases;
-    const resolved=replacement?(original?.m_Name?replacement[original.m_Name]:undefined)??this.source.materialFallbackKey:key;
-    return resolved?this.source.textMaterials?.[resolved]?.data:undefined;
+    if(!replacement)return original;
+    const aliased=original?.m_Name?replacement[original.m_Name]:undefined;
+    if(aliased)return this.source.textMaterials?.[aliased]?.data??original;
+    if(original)return original;
+    return this.source.materialFallbackKey?this.source.textMaterials?.[this.source.materialFallbackKey]?.data:undefined;
   }
   resolve(codePoint:number,preferred:string,fallback?:string[]){
     const order=[preferred,...(fallback??this.source.fallbackOrder??[this.defaultFont,'SystemFont','SystemFontJp'])];
@@ -141,7 +144,7 @@ export function layoutTmpText(source:TmpFontLibrary|TmpFontFile|TmpFontRecord,ra
         height:metric?.m_Height?(metric.m_Height+2*pad)*scale:0,advance,scale,baseline,line:lineIndex,pointSize:options.fontSize*span.scale,
         uv:{left:(rect.m_X-pad)/atlasWidth,top:(atlasHeight-rect.m_Y-rect.m_Height-pad)/atlasHeight,
           right:(rect.m_X+rect.m_Width+pad)/atlasWidth,bottom:(atlasHeight-rect.m_Y+pad)/atlasHeight},
-        color:span.color===0x323232?(options.color??0x323232):span.color,alpha:span.alpha,bold:span.bold,italic:span.italic,
+        color:span.colorExplicit?span.color:(options.color??0x323232),alpha:span.alpha,bold:span.bold,italic:span.italic,
         italicShear:span.italic?(font?.italicStyle??0)/100:0,missing:!resolved});
       x+=advance;
     }
@@ -164,7 +167,7 @@ export function tmpMaterialParameters(material:TmpMaterial={}){
   const color=(key:string,value:number[])=>{const c=colors.get(key);return c?[c.r,c.g,c.b,c.a]:value;};
   const keywords=material.m_ValidKeywords??[];
   return {faceColor:color('_FaceColor',[1,1,1,1]),outlineColor:color('_OutlineColor',[0,0,0,1]),underlayColor:color('_UnderlayColor',[0,0,0,.5]),
-    faceDilate:number('_FaceDilate',0),outlineWidth:number('_OutlineWidth',0),outlineSoftness:number('_OutlineSoftness',0),
+    faceDilate:number('_FaceDilate',0),outlineWidth:keywords.includes('OUTLINE_ON')?number('_OutlineWidth',0):0,outlineSoftness:number('_OutlineSoftness',0),
     weightNormal:number('_WeightNormal',0),weightBold:number('_WeightBold',.75),gradientScale:number('_GradientScale',5),
     ratioA:number('_ScaleRatioA',1),ratioC:number('_ScaleRatioC',1),underlayEnabled:keywords.includes('UNDERLAY_ON'),
     underlayDilate:number('_UnderlayDilate',0),underlaySoftness:number('_UnderlaySoftness',0),underlayOffsetX:number('_UnderlayOffsetX',0),underlayOffsetY:number('_UnderlayOffsetY',0),
@@ -249,10 +252,6 @@ export class TmpTextBox extends Container {
   setTypography(options:Pick<TmpTextBoxOptions,'fontName'|'characterSpacing'|'lineSpacing'|'kerning'>){
     Object.assign(this.options,options);
   }
-  setOutline(width:number,color?:[number,number,number,number]){
-    if(this.options.outline===width&&this.options.outlineColor===color)return;
-    this.options.outline=width;this.options.outlineColor=color;this.lastKey='';this.renderGlyphs();
-  }
   setMaterial(material:TmpMaterial|string|undefined){    if(typeof material==='string'){this.options.materialKey=material;this.options.material=undefined;}
     else{this.options.material=material;this.options.materialKey=undefined;}
     this.lastKey='';this.renderGlyphs();
@@ -274,17 +273,13 @@ export class TmpTextBox extends Container {
       const font=this.library.fonts.get(glyph.fontName)!,url=font.record.atlasUrls[glyph.atlasIndex],texture=this.textures.get(url);
       if(!texture)continue;
       const preset=this.options.material??this.library.materialForKey(this.options.materialKey)??font.record.materialData;
-      const preferred=this.options.fontName??this.library.defaultFont,primary=this.library.source.fontAliases?.[preferred]??preferred;
-      const material=glyph.fontName===primary?preset:tmpFallbackMaterial(preset,font.record.materialData);
+      const material=preset&&font.record.materialData&&preset!==font.record.materialData?tmpFallbackMaterial(preset,font.record.materialData):preset;
       const params=tmpMaterialParameters(material);
       for(const keyword of params.unsupportedKeywords)if(!this.diagnostics.some(d=>d.code==='unsupported-material-'+keyword))this.diagnostics.push({code:'unsupported-material-'+keyword,message:'TMP material keyword has no renderer implementation: '+keyword});
       const weight=(glyph.bold?params.weightBold:params.weightNormal)/4;
       const textColor=[((glyph.color>>16)&255)/255,((glyph.color>>8)&255)/255,(glyph.color&255)/255,glyph.alpha];
-      const outline=this.options.outline??0;
-      const outlineWidth=Math.max(params.outlineWidth*params.ratioA*.5,outline);
-      const outlineColor=outline>0?(this.options.outlineColor??[1,1,1,1]):params.outlineColor;
-      const shader=new TmpSdfShader(Program.from(vertex,fragment),{uSampler:texture,uTextColor:textColor,uFaceColor:params.faceColor,uOutlineColor:outlineColor,
-        uUnderlayColor:params.underlayColor,uFaceThreshold:.5-(params.faceDilate+weight)*params.ratioA*.5,uOutlineWidth:outlineWidth,
+      const shader=new TmpSdfShader(Program.from(vertex,fragment),{uSampler:texture,uTextColor:textColor,uFaceColor:params.faceColor,uOutlineColor:params.outlineColor,
+        uUnderlayColor:params.underlayColor,uFaceThreshold:.5-(params.faceDilate+weight)*params.ratioA*.5,uOutlineWidth:params.outlineWidth*params.ratioA*.5,
         uSoftness:params.outlineSoftness*params.gradientScale*params.ratioA,uUnderlayThreshold:.5-(params.underlayDilate*params.ratioC+weight*params.ratioA)*.5,
         uUnderlaySoftness:params.underlaySoftness*params.gradientScale*params.ratioC,uUnderlayEnabled:params.underlayEnabled?1:0,uWorldAlpha:1,
         uUnderlayOffset:[params.underlayOffsetX*params.ratioC*params.gradientScale/font.record.data.m_AtlasWidth,-params.underlayOffsetY*params.ratioC*params.gradientScale/font.record.data.m_AtlasHeight]});
