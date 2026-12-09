@@ -37,7 +37,7 @@ export interface StorySnapshot {
 }
 
 export function plainText(text:string):string {
-  return text.replace(/<br\s*\/?\s*>/gi,'\n').replace(/<[^>]+>/g,'');
+  return text.replace(/\\r\\n|\\n/g,'\n').replace(/\\t/g,'\t').replace(/<br\s*\/?\s*>/gi,'\n').replace(/<[^>]+>/g,'');
 }
 export function graphemes(text:string):string[] {
   return [...new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(text)].map(x=>x.segment);

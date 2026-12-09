@@ -66,10 +66,11 @@ function parseTmpLength(raw:string):{value:number;unit:'px'|'%'|'em'}|undefined{
   return {value,unit};
 }
 export function parseText(raw:string,baseSize=52):TextSpan[]{
+  const normalized=raw.replace(/\\r\\n|\\n/g,'\n').replace(/\\t/g,'\t');
   const defaults:Omit<TextSpan,'text'>={color:0x323232,colorExplicit:false,scale:1,alpha:1,bold:false,italic:false,underline:false,strikethrough:false,align:undefined,indent:undefined};
   let style:Omit<TextSpan,'text'>={...defaults};const stack:{tag:string;style:Omit<TextSpan,'text'>}[]=[];const result:TextSpan[]=[];
   const regex=/<[^>]*>|[^<]+/g;
-  for(const match of raw.matchAll(regex)){
+  for(const match of normalized.matchAll(regex)){
     const part=match[0];
     if(!part.startsWith('<')){result.push({...style,text:part});continue;}
     if(/^<br\s*\/?\s*>$/i.test(part)){result.push({...style,text:'\n'});continue;}

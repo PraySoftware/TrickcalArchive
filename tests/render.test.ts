@@ -21,9 +21,11 @@ test('rich text preserves nested color and relative size without displaying tags
   assert.equal(spans.map(x=>x.text).join(''),'甲红大乙');
   assert.equal(spans[2].color,0xff0000);assert.equal(spans[2].scale,1.5);assert.equal(spans[3].color,0x323232);
 });
-test('line layout keeps graphemes intact and respects authored newlines',()=>{
+test('line layout keeps graphemes intact and respects authored and escaped newlines',()=>{
   const lines=wrapGlyphs(parseText('甲🌳乙\n丙'),2,()=>1);
   assert.deepEqual(lines.map(l=>l.map(g=>g.text).join('')),['甲🌳','乙','丙']);
+  const escaped=wrapGlyphs(parseText('第一行，\\n第二行'),10,()=>1);
+  assert.deepEqual(escaped.map(l=>l.map(g=>g.text).join('')),['第一行，','第二行']);
 });
 test('TMP rich text supports extended named colors, shorthand hex, u/s/align/indent and explicit color flag',()=>{
   const spans=parseText('<color=orange>橙</color><#0f0>绿</color><u>底</u><s>删</s><align=right><indent=15%>右</indent></align><color=#323232>灰</color>');

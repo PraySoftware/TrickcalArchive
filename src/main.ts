@@ -1,5 +1,5 @@
 import './compat.ts';
-import {assetURL} from './engine/asset-mount.ts';
+import {assetURL,rebaseAssetData} from './engine/asset-mount.ts';
 import {launchOptions} from './engine/launch-options.ts';
 import {Application} from 'pixi.js';
 import {StoryPlayer,buildEpisode,type ChapterData} from './engine/story.ts';
@@ -50,7 +50,14 @@ let languageRevision=0,languageAbort:AbortController|undefined;
 let languagePauseState:{paused:boolean}|undefined;
 let preparedFiles:string[]=[];
 let preparedEpisodeId:number|undefined;
-const costumes=new CostumeSettings(uid=>resources.json<CostumeCatalog>('/data/costumes/'+uid+'.json'));
+const costumes=new CostumeSettings(async uid=>{
+  const url=assetURL('/data/costumes/'+uid+'.json');
+  const res=await fetch(url,{signal:AbortSignal.timeout(45000)});
+  if(res.status===404)return {unitUid:uid,names:{'zh-CN':'','zh-TW':'',en:'',ja:''},outfits:[],ui:{}};
+  if(!res.ok)throw Error('HTTP '+res.status);
+  const raw=await res.json();
+  return rebaseAssetData(raw) as CostumeCatalog;
+});
 let costumeCatalogs:CostumeCatalog[]=[];
 let costumePanelRevision=0;
 let costumeChangeRevision=0;
