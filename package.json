@@ -20,6 +20,7 @@
     "check": "npm test && npm run test:deployment && npm run build && npm run audit:publication",
     "prepare:site": "python tools/prepare-test-site.py",
     "verify:site": "node tools/verify-test-site.mjs",
+    "verify:fidelity": "node tools/verify-golden-fidelity.mjs",
     "test:deployment": "node --test deploy/media-worker/test/*.test.mjs && python -B -m unittest discover -s tests -p \"test_pages*.py\" && python -B -m unittest discover -s tests -p test_media_replica.py"
   },
   "dependencies": {

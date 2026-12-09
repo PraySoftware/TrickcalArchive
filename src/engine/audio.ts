@@ -1,6 +1,7 @@
 import {preparedAudioBlob,preparedAudioBytes,preparedAudioURL} from './prepared-media.ts';
 export interface AudioPort extends EventTarget {
   src:string;volume:number;loop:boolean;currentTime:number;duration:number;
+  sourceKey?:string;sourceUrl?:string;
   readonly paused?:boolean;readonly ended?:boolean;
   readonly readyState?:number;
   play():Promise<void>;pause():void;
@@ -177,6 +178,7 @@ export class AudioDirector {
     // SFX and voices are one-shot, including authored SFXLoop requests.
     const useBuffer=channel==='sfx'&&Boolean(this.sfxPool);
     const sound=useBuffer?this.sfxPool!.createPort(url):this.factory();
+    sound.sourceKey=name;sound.sourceUrl=url;
     if(!useBuffer)sound.src=preparedAudioURL(url);
     sound.volume=Math.max(0,Math.min(1,this.volumes[channel]*gain));sound.loop=channel==='bgm';
     this.active.add(sound);this.gains.set(sound,{channel,gain});sound.addEventListener('ended',()=>{this.finished.add(sound);this.active.delete(sound);this.resumeSounds.delete(sound);this.blocked.delete(sound);this.effects=this.effects.filter(s=>s!==sound);},{once:true});
@@ -231,5 +233,14 @@ export class AudioDirector {
   pause(){if(this.suspended)return;this.suspended=true;for(const sound of this.active){if(!sound.paused&&!sound.ended&&!this.finished.has(sound))this.resumeSounds.add(sound);sound.pause();}}
   resume(){if(!this.suspended)return;this.suspended=false;for(const sound of this.resumeSounds)if(this.active.has(sound)&&!sound.ended&&!this.finished.has(sound))void sound.play().catch(error=>{if(this.active.has(sound)&&error?.name!=='AbortError')this.blocked.add(sound);});this.resumeSounds.clear();}
   unlock(){this.sfxPool?.unlock();if(this.suspended)return;for(const sound of this.blocked)if(!this.finished.has(sound))void sound.play().then(()=>this.blocked.delete(sound)).catch(()=>{});}
+  getActivePlayback():{bgm?:string;voice?:string;reaction?:string;effects:string[]}{
+    const keyOf=(sound:AudioPort|null)=>sound&&this.active.has(sound)?sound.sourceKey:undefined;
+    return {
+      ...(keyOf(this.bgm)?{bgm:keyOf(this.bgm)}:{}),
+      ...(keyOf(this.voice)?{voice:keyOf(this.voice)}:{}),
+      ...(keyOf(this.reaction)?{reaction:keyOf(this.reaction)}:{}),
+      effects:this.effects.filter(s=>this.active.has(s)&&s.sourceKey).map(s=>s.sourceKey!),
+    };
+  }
   stop(){this.generation++;this.pending=[];if(this.voice)this.stopCue(this.voice);this.stopReaction();this.pause();this.active.clear();this.resumeSounds.clear();this.blocked.clear();this.suspended=false;this.bgm=null;this.voice=null;this.effects=[];this.bgmName='';}
 }
