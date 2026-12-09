@@ -132,8 +132,40 @@ test('TrailModule is accepted for the playback ribbon instead of being dropped',
 });
 
 test('unsupported source modules fail closed before returning an incomplete picture',()=>{
-  const d=fixture();d.emitters[0].particle.SubModule={enabled:true};
-  assert.throws(()=>sampleFilterParticles(d,.25),/SubModule/);
+  const d=fixture();d.emitters[0].particle.CollisionModule={enabled:true};
+  assert.throws(()=>sampleFilterParticles(d,.25),/CollisionModule/);
+});
+
+test('SubModule spawns Birth and Death child emitters at parent particle positions and RenderMode.None stays invisible',()=>{
+  const d=fixture();
+  const child=structuredClone(d.emitters[0]);
+  child.objectKey='child:9001';child.path='Loop/Child';
+  (child.particle.InitialModule as Record<string,unknown>).startSpeed=constant(0);
+  const parent=d.emitters[0];
+  parent.renderer.m_RenderMode=5; // RenderMode.None: invisible trigger emitter
+  (parent.particle.InitialModule as Record<string,unknown>).startLifetime=constant(.5);
+  (parent.particle.InitialModule as Record<string,unknown>).startSpeed=constant(10);
+  parent.particle.SubModule={enabled:true,subEmitters:[{emitter:{m_FileID:0,m_PathID:9001},type:2,emitProbability:1}]};
+  d.emitters.push(child);
+  assert.equal(sampleFilterParticles(d,.25).length,0,'RenderMode.None parent emits no visible particles and Death child has not spawned yet');
+  const afterDeath=sampleFilterParticles(d,.75);
+  assert.equal(afterDeath.length,1,'Death sub-emitter spawns after parent particle dies at t=0.5s');
+  assert.equal(afterDeath[0].emitterPath,'Loop/Child');
+  assert.ok(Math.abs(afterDeath[0].y-(-500))<1e-3,'Death sub-emitter spawns at parent death position (y=-500 in Pixi coords with pixelScale=100)');
+});
+
+test('Smoothstep, UV_Offset_ab, Dissolve_Gradient and forceLoop are accepted by runtime sampling',()=>{
+  for(const shaderName of ['Shader Graphs/FX_Simple_Dissolve_Smoothstep','Shader Graphs/FX_UV_Offset_ab','Shader Graphs/FX_Simple_Dissolve_Gradient','Shader Graphs/FX_TEX_Tint_Front']){
+    const d=fixture(),m=d.emitters[0].material as typeof d.emitters[0]['material']&Record<string,unknown>;
+    m.shaderName=shaderName;
+    m.nativeShader={language:'GLSL300ES',fragment:'#version 300 es\nvoid main(){}',sourceSha256:'fixture'};
+    assert.equal(sampleFilterParticles(d,.25).length,1,shaderName);
+  }
+  const d=fixture();
+  d.emitters[0].particle.looping=false;d.emitters[0].particle.lengthInSec=1;
+  (d.emitters[0].particle.InitialModule as Record<string,unknown>).startLifetime=constant(.5);
+  assert.equal(sampleFilterParticles(d,2.25,undefined,2.25,false).length,0);
+  assert.equal(sampleFilterParticles(d,2.25,undefined,2.25,true).length,1,'forceLoop repeats non-looping prefabs for EffectLoop');
 });
 
 test('unknown source shaders fail closed even if their texture could be displayed',()=>{

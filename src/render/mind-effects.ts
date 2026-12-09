@@ -1,9 +1,8 @@
 import {Assets,BLEND_MODES,Container,DRAW_MODES,MeshMaterial,Program,SimpleMesh,Texture,WRAP_MODES,type IDestroyOptions} from 'pixi.js';
-import {evaluateUnityCurve,type UnityMinMaxCurve} from './effects.ts';
-import {sampleEffectGradient} from './tmp-effect.ts';
+import {evaluateUnityCurve,evaluateUnityGradient,rotateQuaternion,type UnityMinMaxCurve,type Vec3} from './unity-particle/math.ts';
 
 type Json=Record<string,any>;
-type V={x:number;y:number;z:number};
+type V=Vec3;
 export interface MindEffectsDefinition {
   id:string;seed:number;sourceSha256:string;
   emitters:{objectKey:string;path:string;order:number;activeInHierarchy:boolean;particle:Json;renderer:Json;uiParticle:Json;
@@ -16,20 +15,16 @@ export interface MindEffectDiagnostic {code:string;message:string}
 export interface MindEffectsOptions {data:MindEffectsDefinition;width:number;height:number;loadTexture?:(url:string)=>Promise<Texture>}
 const value=(curve:Json,t=0)=>evaluateUnityCurve({...curve,scalar:Number(curve.scalar),minScalar:Number(curve.minScalar)} as UnityMinMaxCurve,t);
 const v=(a:Json|undefined,defaultValue=0):V=>({x:Number(a?.x??defaultValue),y:Number(a?.y??defaultValue),z:Number(a?.z??defaultValue)});
-function quaternion(p:V,q:Json):V {
-  const {x,y,z,w}=q,tx=2*(y*p.z-z*p.y),ty=2*(z*p.x-x*p.z),tz=2*(x*p.y-y*p.x);
-  return {x:p.x+w*tx+y*tz-z*ty,y:p.y+w*ty+z*tx-x*tz,z:p.z+w*tz+x*ty-y*tx};
-}
 function transform(p:V,hierarchy:MindEffectsDefinition['emitters'][number]['hierarchy']):V {
   for(let j=hierarchy.length-1;j>=0;j--){
     const t=hierarchy[j].transform,s=v(t.m_LocalScale,1),offset=v(t.m_AnchoredPosition?{...t.m_AnchoredPosition,z:t.m_LocalPosition.z}:t.m_LocalPosition);
-    p=quaternion({x:p.x*s.x,y:p.y*s.y,z:p.z*s.z},t.m_LocalRotation);
+    p=rotateQuaternion({x:p.x*s.x,y:p.y*s.y,z:p.z*s.z},t.m_LocalRotation);
     p={x:p.x+offset.x,y:p.y+offset.y,z:p.z+offset.z};
   }return p;
 }
 function particleColor(source:Json,t:number):number[]{
   if(source.minMaxState===0){const c=source.maxColor;return [c.r,c.g,c.b,c.a];}
-  if(source.minMaxState===1)return sampleEffectGradient(source.maxGradient,t);
+  if(source.minMaxState===1){const c=evaluateUnityGradient(source.maxGradient,t);return [c.r,c.g,c.b,c.a];}
   throw Error('Mind source particle contract changed: randomized gradient');
 }
 function contract(e:MindEffectsDefinition['emitters'][number]){

@@ -1,28 +1,12 @@
 import {Assets,BLEND_MODES,Container,DRAW_MODES,SimpleMesh,Texture,type IDestroyOptions} from 'pixi.js';
-import {evaluateUnityCurve,type UnityMinMaxCurve} from '../render/effects.ts';
-import {sampleEffectGradient} from '../render/tmp-effect.ts';
+import {addVec3,clamp01,evalCurveJson,evaluateUnityMinMaxGradient,hashString,latticeNoise,lenVec3,mulVec3,packRgb,particleRng,rotateEulerRad,rotateQuaternion,sampleShapeModule,type Vec3} from '../render/unity-particle/math.ts';
 import type {FilterDefinition,FilterEmitter} from '../render/filters.ts';
 
 type Json=Record<string,any>;
-type V={x:number;y:number;z:number};
+type V=Vec3;
 const n=(v:unknown,fallback=0)=>Number.isFinite(Number(v))?Number(v):fallback;
 const v=(a:Json|undefined,scalar=0):V=>({x:n(a?.x,scalar),y:n(a?.y,scalar),z:n(a?.z,scalar)});
-const add=(a:V,b:V):V=>({x:a.x+b.x,y:a.y+b.y,z:a.z+b.z});
-const mul=(a:V,k:number):V=>({x:a.x*k,y:a.y*k,z:a.z*k});
-const length=(a:V)=>Math.hypot(a.x,a.y,a.z);
-const clamp=(a:number)=>Math.max(0,Math.min(1,a));
-const c=(value:Json|undefined,time=0,random=.5,fallback=0)=>value?evaluateUnityCurve(value as UnityMinMaxCurve,time,random):fallback;
-const hash=(s:string)=>{let h=2166136261;for(const a of s)h=Math.imul(h^a.charCodeAt(0),16777619);return h>>>0;};
-function random(seed:number){let x=seed>>>0;return()=>{x=(x+0x6d2b79f5)>>>0;let t=Math.imul(x^x>>>15,1|x);t^=t+Math.imul(t^t>>>7,61|t);return ((t^t>>>14)>>>0)/4294967296;};}
-function rotate(p:V,r:V):V{
-  const a={x:p.x*Math.cos(r.z)-p.y*Math.sin(r.z),y:p.x*Math.sin(r.z)+p.y*Math.cos(r.z),z:p.z};
-  const b={x:a.x,y:a.y*Math.cos(r.x)-a.z*Math.sin(r.x),z:a.y*Math.sin(r.x)+a.z*Math.cos(r.x)};
-  return {x:b.x*Math.cos(r.y)+b.z*Math.sin(r.y),y:b.y,z:-b.x*Math.sin(r.y)+b.z*Math.cos(r.y)};
-}
-function quaternion(p:V,q:Json={w:1}):V{
-  const x=n(q.x),y=n(q.y),z=n(q.z),w=n(q.w,1),tx=2*(y*p.z-z*p.y),ty=2*(z*p.x-x*p.z),tz=2*(x*p.y-y*p.x);
-  return {x:p.x+w*tx+y*tz-z*ty,y:p.y+w*ty+z*tx-x*tz,z:p.z+w*tz+x*ty-y*tx};
-}
+const add=addVec3,mul=mulVec3,length=lenVec3,clamp=clamp01,c=evalCurveJson,hash=hashString,random=particleRng,rotate=rotateEulerRad,quaternion=rotateQuaternion,noise=latticeNoise;
 export interface PopupEmitter extends FilterEmitter {
   activeInHierarchy:boolean;group:'background'|'butterfly';uiParticle:Json;meshKey?:string;
   hierarchy:{path:string;active:boolean;transform:Json}[];
@@ -55,35 +39,10 @@ export function popupButterflyStart(seed:number,width:number,height:number,cycle
 }
 
 function gradient(source:Json|undefined,t:number,mix:number):number[]{
-  if(!source)return [1,1,1,1];
-  const color=(a:Json|undefined)=>[n(a?.r,1),n(a?.g,1),n(a?.b,1),n(a?.a,1)];
-  switch(n(source.minMaxState)){
-    case 0:return color(source.maxColor);
-    case 1:return sampleEffectGradient(source.maxGradient,t);
-    case 4:return sampleEffectGradient(source.maxGradient,mix);
-    default:{const a=source.minMaxState===2?color(source.minColor):sampleEffectGradient(source.minGradient,t),b=source.minMaxState===2?color(source.maxColor):sampleEffectGradient(source.maxGradient,t);return a.map((x,i)=>x+(b[i]-x)*mix);}
-  }
+  const c=evaluateUnityMinMaxGradient(source,t,mix);return [c.r,c.g,c.b,c.a];
 }
 function shape(s:Json,rng:()=>number):{position:V;direction:V}{
-  if(!s.enabled)return {position:v(undefined),direction:{x:0,y:0,z:1}};
-  const angle=rng()*n(s.arc?.value,360)*Math.PI/180,radius=n(s.radius?.value,1),inner=radius*(1-n(s.radiusThickness,1));
-  const r=Math.sqrt(inner*inner+rng()*(radius*radius-inner*inner));let p:V,d:V;
-  if(s.type===12){p={x:(rng()*2-1)*radius,y:0,z:0};d={x:0,y:1,z:0};}
-  // Unity 6000.3 ParticleSystemShapeType.Rectangle=18; source m_Scale sizes the XY plane.
-  else if(s.type===18){p={x:rng()-.5,y:rng()-.5,z:0};d={x:0,y:0,z:1};}
-  else if(s.type===4||s.type===8){const tilt=n(s.angle)*Math.PI/180,z=s.type===8?rng()*n(s.length):0;p={x:Math.cos(angle)*(r+z*Math.tan(tilt)),y:Math.sin(angle)*(r+z*Math.tan(tilt)),z};d={x:Math.cos(angle)*Math.sin(tilt),y:Math.sin(angle)*Math.sin(tilt),z:Math.cos(tilt)};}
-  else if(s.type===10||s.type===11){p={x:Math.cos(angle)*r,y:Math.sin(angle)*r,z:0};d={x:Math.cos(angle),y:Math.sin(angle),z:0};}
-  else throw Error('Unsupported popup ShapeModule '+s.type);
-  const scale=v(s.m_Scale,1),euler=mul(v(s.m_Rotation),Math.PI/180);
-  return {position:add(rotate({x:p.x*scale.x,y:p.y*scale.y,z:p.z*scale.z},euler),v(s.m_Position)),direction:rotate(d,euler)};
-}
-/** Seeded smooth lattice noise; module controls are retained, Unity's kernel/seed are not claimed. */
-function noise(x:number,y:number,z:number,seed:number):number{
-  const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z),fade=(t:number)=>t*t*t*(t*(t*6-15)+10),fx=fade(x-ix),fy=fade(y-iy),fz=fade(z-iz);
-  let sum=0;for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
-    let h=seed^Math.imul(ix+a,73856093)^Math.imul(iy+b,19349663)^Math.imul(iz+c,83492791);h=Math.imul(h^h>>>16,0x45d9f3b);h=Math.imul(h^h>>>16,0x45d9f3b);
-    sum+=(((h^h>>>16)>>>0)/4294967296*2-1)*(a?fx:1-fx)*(b?fy:1-fy)*(c?fz:1-fz);
-  }return sum;
+  return sampleShapeModule(s,rng,{x:0,y:0,z:1});
 }
 function born(e:PopupEmitter,b:Birth,seed:number):Born{
   const rng=random(seed^hash(e.objectKey)^Math.imul(b.index+1,0x9e3779b1)),p=e.particle as Json,i=p.InitialModule,t=b.time/n(p.lengthInSec,1),mix=rng(),shaped=shape(p.ShapeModule,rng);
@@ -144,10 +103,9 @@ function projected(b:Born,m:Motion,age:number,id:string,definition:PopupParticle
     let point=transform(add(rotate(local,m.rotation),position),e);if(start)point=add(rotate(point,{x:0,y:0,z:start.rotation}),start.position);return [point.x,-point.y];
   }).flat();
   const col=gradient(p.ColorModule?.enabled?p.ColorModule.gradient:undefined,t,b.mix).map((x,i)=>x*b.color[i]);
-  const channel=(x:number)=>Math.round(clamp(x)*255);
   return {id,emitterPath:e.path,textureUrl:image?.url??e.material.textureUrl??'',meshKey:mesh?e.meshKey:undefined,positions:points,
     uvs:mesh?mesh.uv0.flatMap(a=>[a[0],1-a[1]]):[0,1,1,1,1,0,0,0],indices:mesh?mesh.triangles.flat(2):[0,1,2,0,2,3],
-    color:(channel(col[0])<<16)|(channel(col[1])<<8)|channel(col[2]),alpha:clamp(col[3]),blend:n((e.material.blend as Json).destBlend?.val)===1?'add':'normal'};
+    color:packRgb(col[0],col[1],col[2]),alpha:clamp(col[3]),blend:n((e.material.blend as Json).destBlend?.val)===1?'add':'normal'};
 }
 function births(e:PopupEmitter,time:number):Birth[]{
   const p=e.particle as Json,emission=p.EmissionModule;if(!emission?.enabled||time<0)return [];

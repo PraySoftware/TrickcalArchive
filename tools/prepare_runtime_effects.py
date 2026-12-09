@@ -147,15 +147,27 @@ def export_definition(prep, name, source, native=False):
                         extracted.append(str(target))
                 prep.shader_evidence[shader_key] = extracted or 'Unity shader export unavailable: ' + str(error)
         native_shader = None
-        if shader['m_Name'] in ['Shader Graphs/FX_Glitch_OldTV', 'Shader Graphs/FX_Simple_Dissolve_Step']:
+        native_shader_names = {
+            'Shader Graphs/FX_Glitch_OldTV',
+            'Shader Graphs/FX_Simple_Dissolve_Step',
+            'Shader Graphs/FX_Simple_Dissolve_Smoothstep',
+            'Shader Graphs/FX_UV_Offset_ab',
+            'Shader Graphs/FX_Simple_Dissolve_Gradient',
+            'Shader Graphs/FX_TEX_Tint_Front',
+        }
+        if shader['m_Name'] in native_shader_names:
             evidence = prep.shader_evidence[shader_key]
             paths = evidence if isinstance(evidence, list) else [evidence]
+            mat_floats = dict(material.get('m_SavedProperties', {}).get('m_Floats', []))
+            wants_alpha = mat_floats.get('_DstBlend', 10.0) == 10.0
             for evidence_path in paths:
                 if not Path(evidence_path).is_file():
                     continue
                 for program in Path(evidence_path).read_text('utf-8').split('#version'):
                     marker = '_GlitchStrength' if shader['m_Name'] == 'Shader Graphs/FX_Glitch_OldTV' else '_Main_Tex'
                     if marker not in program or 'SV_Target0' not in program or 'void main()' not in program:
+                        continue
+                    if shader['m_Name'] == 'Shader Graphs/FX_Simple_Dissolve_Smoothstep' and wants_alpha and 'vs_INTERP2.w' not in program:
                         continue
                     start = program.index('{', program.index('void main()'))
                     balance = 1

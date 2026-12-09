@@ -2,6 +2,8 @@ import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
 import {Assets, Container, Sprite, Texture, Rectangle, type IDestroyOptions} from 'pixi.js';
 import {Spine} from '@esotericsoftware/spine-pixi';
 import type {ActorAsset} from '../actors/ActorLayer.ts';
+import {evaluateUnityCurve,evaluateUnityMinMaxGradient,packRgb,particleRng,type UnityColor,type UnityCurveKey,type UnityGradient,type UnityMinMaxCurve,type UnityMinMaxGradient} from './unity-particle/math.ts';
+export {evaluateUnityCurve,type UnityCurveKey,type UnityMinMaxCurve} from './unity-particle/math.ts';
 
 export interface EmoticonRow {
   Uid:number;EmoticonType:string;EmoticonX?:number;EmoticonY?:number;EmoticonScale?:number;
@@ -57,11 +59,6 @@ async function createSpine(asset:ActorAsset,cue:EmoticonCue):Promise<EmoticonPla
     dispose:()=>spine.destroy({children:true,texture:false,baseTexture:false})};
 }
 
-export interface UnityCurveKey {time:number;value:number;inSlope:number;outSlope:number;weightedMode?:number;inWeight?:number;outWeight?:number}
-export interface UnityMinMaxCurve {minMaxState:number;scalar:number;minScalar?:number;maxCurve?:{m_Curve:UnityCurveKey[]};minCurve?:{m_Curve:UnityCurveKey[]}}
-interface UnityColor {r:number;g:number;b:number;a:number}
-interface UnityGradient {[key:string]:unknown;m_NumColorKeys?:number;m_NumAlphaKeys?:number}
-interface UnityMinMaxGradient {minMaxState:number;maxColor:UnityColor;minColor:UnityColor;maxGradient:UnityGradient;minGradient:UnityGradient}
 export interface CartoonBoomDefinition {
   id:string;textureUrl:string;pixelScale:number;seed:number;shaderName:string;
   particle:{lengthInSec:number;simulationSpeed:number;looping:boolean;autoRandomSeed:boolean;startDelay:UnityMinMaxCurve;
@@ -73,52 +70,12 @@ export interface CartoonBoomDefinition {
   activeModules:string[];
 }
 export interface ParticleSnapshot {frame:number;size:number;rotation:number;color:number;alpha:number;age:number;lifetime:number}
-function hermite(keys:UnityCurveKey[],time:number){
-  if(!keys.length)throw new Error('Enabled Unity curve has no keys');
-  if(time<=keys[0].time)return keys[0].value;if(time>=keys.at(-1)!.time)return keys.at(-1)!.value;
-  const end=keys.findIndex(key=>key.time>time),a=keys[end-1],b=keys[end];
-  if(!Number.isFinite(a.outSlope)||!Number.isFinite(b.inSlope))return a.value;
-  if(((a.weightedMode??0)&2)||((b.weightedMode??0)&1)){
-    const delta=b.time-a.time,out=((a.weightedMode??0)&2)?a.outWeight??1/3:1/3,inside=((b.weightedMode??0)&1)?b.inWeight??1/3:1/3;
-    const cubic=(u:number,p0:number,p1:number,p2:number,p3:number)=>{const v=1-u;return v*v*v*p0+3*v*v*u*p1+3*v*u*u*p2+u*u*u*p3;};
-    let low=0,high=1;
-    for(let i=0;i<48;i++){const mid=(low+high)/2;if(cubic(mid,a.time,a.time+delta*out,b.time-delta*inside,b.time)<time)low=mid;else high=mid;}
-    return cubic((low+high)/2,a.value,a.value+a.outSlope*delta*out,b.value-b.inSlope*delta*inside,b.value);
-  }
-  const delta=b.time-a.time,t=(time-a.time)/delta,t2=t*t,t3=t2*t;
-  return (2*t3-3*t2+1)*a.value+(t3-2*t2+t)*delta*a.outSlope+(-2*t3+3*t2)*b.value+(t3-t2)*delta*b.inSlope;
-}
-/** Unity MinMaxCurve modes: constant, curve, two curves, two constants. */
-export function evaluateUnityCurve(curve:UnityMinMaxCurve,time:number,random=.5):number {
-  const r=Math.max(0,Math.min(1,random));
-  if(curve.minMaxState===0)return curve.scalar;
-  if(curve.minMaxState===1)return hermite(curve.maxCurve?.m_Curve??[],time)*curve.scalar;
-  if(curve.minMaxState===2){const low=hermite(curve.minCurve?.m_Curve??[],time),high=hermite(curve.maxCurve?.m_Curve??[],time);return (low+(high-low)*r)*curve.scalar;}
-  if(curve.minMaxState===3)return (curve.minScalar??0)+(curve.scalar-(curve.minScalar??0))*r;
-  throw new Error('Unknown Unity curve mode '+curve.minMaxState);
-}
-function gradientChannel(gradient:UnityGradient,time:number,alpha:boolean){
-  const count=finite(alpha?gradient.m_NumAlphaKeys:gradient.m_NumColorKeys),prefix=alpha?'atime':'ctime';
-  const keys=Array.from({length:count},(_,i)=>({time:finite(gradient[prefix+i])/65535,value:gradient['key'+i] as UnityColor})).sort((a,b)=>a.time-b.time);
-  if(!keys.length)return alpha?{r:1,g:1,b:1,a:1}:{r:1,g:1,b:1,a:1};
-  if(time<=keys[0].time)return keys[0].value;if(time>=keys.at(-1)!.time)return keys.at(-1)!.value;
-  const end=keys.findIndex(key=>key.time>time),a=keys[end-1],b=keys[end],ratio=finite(gradient.m_Mode)===1?0:(time-a.time)/(b.time-a.time);
-  return {r:a.value.r+(b.value.r-a.value.r)*ratio,g:a.value.g+(b.value.g-a.value.g)*ratio,
-    b:a.value.b+(b.value.b-a.value.b)*ratio,a:a.value.a+(b.value.a-a.value.a)*ratio};
-}
-function colorAt(value:UnityMinMaxGradient,time:number,random:number):UnityColor {
-  const gradient=(input:UnityGradient)=>{const rgb=gradientChannel(input,time,false),alpha=gradientChannel(input,time,true);return {...rgb,a:alpha.a};};
-  if(value.minMaxState===0)return value.maxColor;
-  if(value.minMaxState===1)return gradient(value.maxGradient);
-  const a=value.minMaxState===2?value.minColor:gradient(value.minGradient),b=value.minMaxState===2?value.maxColor:gradient(value.maxGradient);
-  return {r:a.r+(b.r-a.r)*random,g:a.g+(b.g-a.g)*random,b:a.b+(b.b-a.b)*random,a:a.a+(b.a-a.a)*random};
-}
-function randomStream(seed:number){let value=seed>>>0;return ()=>{value=(value+0x6d2b79f5)>>>0;let t=Math.imul(value^(value>>>15),1|value);t^=t+Math.imul(t^(t>>>7),61|t);return ((t^(t>>>14))>>>0)/4294967296;};}
+const colorAt=(value:UnityMinMaxGradient,time:number,random:number):UnityColor=>evaluateUnityMinMaxGradient(value,time,random);
 
 /** Absolute-time sampling makes seeking and uneven frame deltas deterministic. */
 export function sampleCartoonBoom(definition:CartoonBoomDefinition,seconds:number,seed=definition.seed):ParticleSnapshot[]{
   const p=definition.particle;if(!Number.isFinite(seconds)||seconds<0||!p.EmissionModule.enabled)return [];
-  const random=randomStream(seed),time=seconds*p.simulationSpeed-evaluateUnityCurve(p.startDelay,0,random()),result:ParticleSnapshot[]=[];
+  const random=particleRng(seed),time=seconds*p.simulationSpeed-evaluateUnityCurve(p.startDelay,0,random()),result:ParticleSnapshot[]=[];
   const initial=p.InitialModule,uv=p.UVModule,total=uv.tilesX*uv.tilesY;
   for(const burst of p.EmissionModule.m_Bursts)for(let cycle=0;cycle<burst.cycleCount;cycle++){
     const at=burst.time+cycle*burst.repeatInterval,count=Math.round(evaluateUnityCurve(burst.countCurve,at,random()));
@@ -132,8 +89,7 @@ export function sampleCartoonBoom(definition:CartoonBoomDefinition,seconds:numbe
       const frameProgress=uv.enabled?evaluateUnityCurve(uv.frameOverTime,progress,mix)*uv.cycles:0;
       const start=uv.enabled?evaluateUnityCurve(uv.startFrame,at,mix)/Math.max(1,total):0;
       const frame=uv.enabled?Math.min(total-1,Math.floor(((frameProgress+start)%1+1)%1*total)):0;
-      const channel=(a:number,b:number)=>Math.round(Math.max(0,Math.min(1,a*b))*255);
-      result.push({frame,size:startSize*size*definition.pixelScale,rotation:-startRotation,color:(channel(startColor.r,color.r)<<16)|(channel(startColor.g,color.g)<<8)|channel(startColor.b,color.b),
+      result.push({frame,size:startSize*size*definition.pixelScale,rotation:-startRotation,color:packRgb(startColor.r*color.r,startColor.g*color.g,startColor.b*color.b),
         alpha:Math.max(0,Math.min(1,startColor.a*color.a)),age,lifetime});
     }
   }
@@ -219,7 +175,7 @@ export class EffectLayer extends Container {
             const definition=this.options.particleDefinitions?.[name]??rebaseAssetData(await Assets.load<CartoonBoomDefinition|import('./filters.ts').FilterDefinition>(assetURL(this.options.manifest.effectResources?.[name]??'/data/effects/'+name+'.runtime.json')));
             if('emitters' in definition){
               const {createFilterParticlePlayback,particleDefinitionDuration}=await import('./filters.ts');
-              const resource=await createFilterParticlePlayback(definition);playback={...resource,duration:particleDefinitionDuration(definition)};
+              const resource=await createFilterParticlePlayback(definition,{forceLoop:Boolean(scheduled.cue.loop)});playback={...resource,duration:particleDefinitionDuration(definition)};
             }else playback=await createCartoonBoom(definition);
           }
         }else playback=await factory(asset,scheduled.cue);
