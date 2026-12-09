@@ -25,7 +25,7 @@ try{
   if(locale==='ja-JP'){
    const [frame]=await Promise.all([page.waitForEvent('framenavigated',{predicate:f=>f.url().includes('player.html')}),page.locator('.story-card').first().click()]);await waitReady(frame);
    if(await frame.evaluate(()=>storyteller.diagnostics().languages.ui)!=='en')throw Error('Wrapper preference did not reach player');
-   await page.locator('.replay-toolbar button[data-action=fullscreen]').click();
+   if(!(await page.evaluate(()=>Boolean(document.fullscreenElement))))await page.locator('.replay-toolbar button[data-action=fullscreen]').click();
    if(await page.evaluate(()=>document.fullscreenEnabled))await page.waitForFunction(()=>Boolean(document.fullscreenElement));
    if(await page.evaluate(()=>Boolean(document.fullscreenElement)))await page.evaluate(()=>document.exitFullscreen());
    await frame.evaluate(()=>storyteller.changeLanguage({kind:'ui',value:'zh-TW'}));
