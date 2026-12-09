@@ -521,15 +521,22 @@ class Builder:
                         seen.add(url)
                         rel = unquote(url).lstrip('/')
                         src, dst = self.prepared / rel, self.out / rel
-                        if not src.is_file(): raise ValueError('Prepared costume dependency missing: ' + url)
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(src, dst)
+                        if not src.is_file():
+                            if retry_rejected and dst.is_file():
+                                src = dst
+                            else:
+                                raise ValueError('Prepared costume dependency missing: ' + url)
+                        if src != dst:
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(src, dst)
                         if src.suffix == '.json': queue.extend(urls(read(src)))
                         elif src.suffix == '.atlas':
-                            for line in src.read_text('utf-8-sig').splitlines():
-                                page = line.strip()
-                                if page and ':' not in page:
-                                    queue.append(str(Path(url).parent / page).replace('\\', '/'))
+                            section = True
+                            for raw in src.read_text('utf-8-sig').splitlines():
+                                line = raw.strip()
+                                if line and section and ':' not in line:
+                                    queue.append(str(Path(url).parent / line).replace('\\', '/'))
+                                section = not bool(line)
                     continue
             # A minimal empty catalog prevents lazy settings from issuing a spurious 404.
             write(target, {'unitUid': int(uid), 'names': {k: uid for k in self.locales}, 'outfits': [], 'ui': {}})
