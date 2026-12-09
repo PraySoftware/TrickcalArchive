@@ -1,9 +1,149 @@
-import {preparedAudioURL} from './prepared-media.ts';
+import {preparedAudioBlob,preparedAudioBytes,preparedAudioURL} from './prepared-media.ts';
 export interface AudioPort extends EventTarget {
   src:string;volume:number;loop:boolean;currentTime:number;duration:number;
   readonly paused?:boolean;readonly ended?:boolean;
   readonly readyState?:number;
   play():Promise<void>;pause():void;
+}
+export interface SfxAudioBufferLike { readonly duration:number; }
+export interface SfxGainNodeLike { gain:{value:number}; connect(dest:unknown):void; disconnect():void; }
+export interface SfxBufferSourceLike {
+  buffer:SfxAudioBufferLike|null; loop:boolean; onended:(()=>void)|null;
+  connect(dest:unknown):void; disconnect():void;
+  start(when?:number,offset?:number):void; stop():void;
+}
+export interface SfxAudioContextLike {
+  readonly state:string; readonly currentTime:number; readonly destination:unknown;
+  resume():Promise<void>;
+  decodeAudioData(data:ArrayBuffer):Promise<SfxAudioBufferLike>;
+  createBufferSource():SfxBufferSourceLike;
+  createGain():SfxGainNodeLike;
+}
+/** Decodes each SFX clip once into an AudioBuffer so repeated UI/event SFX never trigger new media/blob requests. */
+export class WebAudioSfxPool {
+  private ctx:SfxAudioContextLike|null=null;
+  private decoded=new Map<string,SfxAudioBufferLike>();
+  private decoding=new Map<string,Promise<SfxAudioBufferLike>>();
+  private createContext:()=>SfxAudioContextLike|null;
+  private fetchBytes?:(url:string)=>Promise<ArrayBuffer>;
+  constructor(createContext:()=>SfxAudioContextLike|null,fetchBytes?:(url:string)=>Promise<ArrayBuffer>){
+    this.createContext=createContext;this.fetchBytes=fetchBytes;
+  }
+  context():SfxAudioContextLike|null{
+    if(!this.ctx)this.ctx=this.createContext();
+    return this.ctx;
+  }
+  unlock(){
+    const ctx=this.context();
+    if(ctx&&ctx.state==='suspended')void ctx.resume().catch(()=>{});
+  }
+  getCached(url:string){return this.decoded.get(url);}
+  decode(url:string):Promise<SfxAudioBufferLike>{
+    const hit=this.decoded.get(url);if(hit)return Promise.resolve(hit);
+    const pending=this.decoding.get(url);if(pending)return pending;
+    const ctx=this.context();if(!ctx)return Promise.reject(new Error('AudioContext unavailable'));
+    const task=(async()=>{
+      const bytes=await this.loadBytes(url);
+      const buffer=await ctx.decodeAudioData(bytes);
+      this.decoded.set(url,buffer);
+      return buffer;
+    })();
+    this.decoding.set(url,task);
+    void task.catch(()=>{if(this.decoding.get(url)===task)this.decoding.delete(url);});
+    return task;
+  }
+  private async loadBytes(url:string):Promise<ArrayBuffer>{
+    const cached=preparedAudioBytes(url);if(cached)return cached.slice(0);
+    const blob=preparedAudioBlob(url);if(blob)return blob.arrayBuffer();
+    if(this.fetchBytes)return this.fetchBytes(url);
+    const response=await fetch(url);if(!response.ok)throw new Error('HTTP '+response.status);
+    return response.arrayBuffer();
+  }
+  createPort(url:string):AudioPort{return new WebAudioSfxPort(this,url);}
+}
+class WebAudioSfxPort extends EventTarget implements AudioPort {
+  src:string;
+  private _volume=1;
+  loop=false;
+  currentTime=0;
+  duration=0;
+  paused=true;
+  ended=false;
+  readyState=0;
+  private source:SfxBufferSourceLike|null=null;
+  private gainNode:SfxGainNodeLike|null=null;
+  private startedAt=0;
+  private offset=0;
+  private playToken=0;
+  private pool:WebAudioSfxPool;
+  constructor(pool:WebAudioSfxPool,url:string){super();this.pool=pool;this.src=url;}
+  get volume(){return this._volume;}
+  set volume(value:number){this._volume=value;if(this.gainNode)this.gainNode.gain.value=value;}
+  private detach(){
+    if(this.source){const s=this.source;this.source=null;s.onended=null;try{s.stop();}catch{/* already stopped */}try{s.disconnect();}catch{/* ignore */}}
+    if(this.gainNode){try{this.gainNode.disconnect();}catch{/* ignore */}this.gainNode=null;}
+  }
+  private startBuffer(ctx:SfxAudioContextLike,buffer:SfxAudioBufferLike,token:number){
+    if(token!==this.playToken||this.paused||this.ended)return;
+    this.duration=buffer.duration;this.readyState=4;
+    if(!this.loop&&this.offset>=buffer.duration){
+      this.ended=true;this.paused=true;this.currentTime=buffer.duration;this.dispatchEvent(new Event('ended'));return;
+    }
+    this.detach();
+    const source=ctx.createBufferSource();
+    const gain=ctx.createGain();
+    source.buffer=buffer;source.loop=this.loop;
+    gain.gain.value=this._volume;
+    source.connect(gain);gain.connect(ctx.destination);
+    this.source=source;this.gainNode=gain;this.startedAt=ctx.currentTime;
+    source.onended=()=>{
+      if(this.source!==source)return;
+      this.source=null;
+      try{gain.disconnect();}catch{/* ignore */}
+      if(this.gainNode===gain)this.gainNode=null;
+      if(!this.paused&&!this.ended){
+        this.ended=true;this.paused=true;this.currentTime=this.duration;
+        this.dispatchEvent(new Event('ended'));
+      }
+    };
+    source.start(0,this.offset);
+  }
+  play():Promise<void>{
+    if(this.ended)return Promise.resolve();
+    const ctx=this.pool.context();
+    if(!ctx)return Promise.reject(new Error('AudioContext unavailable'));
+    this.paused=false;
+    const token=++this.playToken;
+    const cached=this.pool.getCached(this.src);
+    if(cached&&ctx.state==='running'){
+      this.startBuffer(ctx,cached,token);
+      return Promise.resolve();
+    }
+    return (async()=>{
+      const buffer=cached??await this.pool.decode(this.src);
+      if(token!==this.playToken||this.paused||this.ended)return;
+      if(ctx.state==='suspended')await ctx.resume();
+      this.startBuffer(ctx,buffer,token);
+    })();
+  }
+  pause(){
+    this.playToken++;
+    const ctx=this.pool.context();
+    if(!this.paused&&this.source&&ctx){
+      this.offset=Math.min(this.duration||Infinity,this.offset+Math.max(0,ctx.currentTime-this.startedAt));
+      this.currentTime=this.offset;
+    }
+    this.paused=true;
+    this.detach();
+  }
+}
+let sharedSfxPool:WebAudioSfxPool|null|undefined;
+function defaultWebAudioSfxPool():WebAudioSfxPool|null{
+  if(sharedSfxPool!==undefined)return sharedSfxPool;
+  const Ctor=(globalThis as {AudioContext?:new()=>SfxAudioContextLike;webkitAudioContext?:new()=>SfxAudioContextLike}).AudioContext
+    ??(globalThis as {webkitAudioContext?:new()=>SfxAudioContextLike}).webkitAudioContext;
+  sharedSfxPool=Ctor?new WebAudioSfxPool(()=>new Ctor()):null;
+  return sharedSfxPool;
 }
 type Pending={remaining:number;run:()=>void};
 export const VOICE_INTERRUPTED_EVENT='voice-interrupted';
@@ -11,6 +151,7 @@ export class AudioDirector {
   private sources:Record<string,string>;
   private voiceSources?:Record<string,string>;
   private factory:()=>AudioPort;
+  private sfxPool:WebAudioSfxPool|null;
   private bgm:AudioPort|null=null;
   private bgmName='';
   private voice:AudioPort|null=null;
@@ -26,13 +167,18 @@ export class AudioDirector {
   private active=new Set<AudioPort>();
   private suspended=false;
   readonly diagnostics:string[]=[];
-  constructor(sources:Record<string,string>,factory:()=>AudioPort=()=>new Audio()){
-    this.sources=sources;this.factory=factory;
+  constructor(sources:Record<string,string>,factory?:()=>AudioPort,sfxPool?:WebAudioSfxPool|null){
+    this.sources=sources;
+    this.factory=factory??(()=>new Audio());
+    this.sfxPool=sfxPool!==undefined?sfxPool:(factory?null:defaultWebAudioSfxPool());
   }
   private make(name:string,channel:'bgm'|'voice'|'sfx',gain=1):AudioPort|null {
     const url=(channel==='voice'?this.voiceSources??this.sources:this.sources)[name];if(!url){this.diagnostics.push(`缺少音频：${name}`);return null;}
     // SFX and voices are one-shot, including authored SFXLoop requests.
-    const sound=this.factory();sound.src=preparedAudioURL(url);sound.volume=Math.max(0,Math.min(1,this.volumes[channel]*gain));sound.loop=channel==='bgm';
+    const useBuffer=channel==='sfx'&&Boolean(this.sfxPool);
+    const sound=useBuffer?this.sfxPool!.createPort(url):this.factory();
+    if(!useBuffer)sound.src=preparedAudioURL(url);
+    sound.volume=Math.max(0,Math.min(1,this.volumes[channel]*gain));sound.loop=channel==='bgm';
     this.active.add(sound);this.gains.set(sound,{channel,gain});sound.addEventListener('ended',()=>{this.finished.add(sound);this.active.delete(sound);this.resumeSounds.delete(sound);this.blocked.delete(sound);this.effects=this.effects.filter(s=>s!==sound);},{once:true});
     if(this.suspended)this.resumeSounds.add(sound);else void sound.play().catch(e=>{if(!this.active.has(sound)||e?.name==='AbortError')return;this.blocked.add(sound);this.diagnostics.push(`音频播放受阻：${name} ${String(e)}`);});return sound;
   }
@@ -84,6 +230,6 @@ export class AudioDirector {
   setVolumes(volumes:Partial<typeof this.volumes>){for(const key of ['bgm','voice','sfx'] as const)if(Number.isFinite(volumes[key]))this.volumes[key]=Math.max(0,Math.min(1,volumes[key]!));for(const sound of this.active){const gain=this.gains.get(sound);if(gain)sound.volume=Math.max(0,Math.min(1,this.volumes[gain.channel]*gain.gain));}}
   pause(){if(this.suspended)return;this.suspended=true;for(const sound of this.active){if(!sound.paused&&!sound.ended&&!this.finished.has(sound))this.resumeSounds.add(sound);sound.pause();}}
   resume(){if(!this.suspended)return;this.suspended=false;for(const sound of this.resumeSounds)if(this.active.has(sound)&&!sound.ended&&!this.finished.has(sound))void sound.play().catch(error=>{if(this.active.has(sound)&&error?.name!=='AbortError')this.blocked.add(sound);});this.resumeSounds.clear();}
-  unlock(){if(this.suspended)return;for(const sound of this.blocked)if(!this.finished.has(sound))void sound.play().then(()=>this.blocked.delete(sound)).catch(()=>{});}
+  unlock(){this.sfxPool?.unlock();if(this.suspended)return;for(const sound of this.blocked)if(!this.finished.has(sound))void sound.play().then(()=>this.blocked.delete(sound)).catch(()=>{});}
   stop(){this.generation++;this.pending=[];if(this.voice)this.stopCue(this.voice);this.stopReaction();this.pause();this.active.clear();this.resumeSounds.clear();this.blocked.clear();this.suspended=false;this.bgm=null;this.voice=null;this.effects=[];this.bgmName='';}
 }
