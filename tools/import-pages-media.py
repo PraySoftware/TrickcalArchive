@@ -5,7 +5,7 @@ Reads the existing server config, never prints credentials, resumes a private JS
 import argparse,hashlib,http.client,json,os,re,time
 from pathlib import Path
 
-TYPES={'.png':'image/png','.wav':'audio/wav','.ttf':'font/ttf','.skel':'application/octet-stream','.atlas':'text/plain; charset=utf-8','.txt':'text/plain; charset=utf-8'}
+TYPES={'.png':'image/png','.wav':'audio/wav','.mp3':'audio/mpeg','.ttf':'font/ttf','.skel':'application/octet-stream','.atlas':'text/plain; charset=utf-8','.txt':'text/plain; charset=utf-8'}
 
 def run(args):
  root=args.resources.resolve();inventory=json.loads(args.inventory.read_text(encoding='utf-8'));config=json.loads(args.config.read_text());key=next(k['token'] for k in config['keys'] if k['id']=='trickcal-gateway');host,port=config['listen'].rsplit(':',1)

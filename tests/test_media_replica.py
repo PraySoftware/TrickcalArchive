@@ -10,4 +10,12 @@ class ReplicaTests(unittest.TestCase):
   pack,m,out=self.fixture();(pack/'media/a.png').write_bytes(b'WRONG!');self.assertRaises(ValueError,module.build,pack,m,out);self.assertFalse(out.exists())
  def test_release_cannot_escape_output(self):
   pack,m,out=self.fixture();d=json.loads(m.read_text());d['release']='../escape';m.write_text(json.dumps(d));self.assertRaises(ValueError,module.build,pack,m,out);self.assertFalse(out.exists())
+ def test_sharded_replica_partitions_manifest_deterministically(self):
+  tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);r=Path(tmp.name);pack=r/'pack';(pack/'media').mkdir(parents=True)
+  files={}
+  for i in range(10):
+   data=f'payload-{i}'.encode();(pack/f'media/f{i}.mp3').write_bytes(data);files[f'/trickcal/media/f{i}.mp3']={'size':len(data),'sha256':hashlib.sha256(data).hexdigest()}
+  m=r/'manifest.json';m.write_text(json.dumps({'release':'unit-v2','files':files}))
+  c1=module.build(pack,m,r/'s1',shard=1,shards=2);c2=module.build(pack,m,r/'s2',shard=2,shards=2)
+  self.assertEqual(c1+c2,10);self.assertGreater(c1,0);self.assertGreater(c2,0)
 if __name__=='__main__':unittest.main()

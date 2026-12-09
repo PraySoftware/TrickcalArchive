@@ -18,13 +18,14 @@ try{
   const context=await browser.newContext({locale,viewport:{width:1440,height:900}}),page=await context.newPage();watch(page);
   await page.goto(base.href);await page.locator('.story-card').first().waitFor();
   if(await page.locator('html').getAttribute('lang')!==expected)throw Error('Browser locale mismatch: '+locale);
-  if(await page.locator('.story-card').count()!==catalog.episodes.length)throw Error('Catalog omitted entries');
+  const tabTotal=await page.locator('.cat-tab-count').evaluateAll(els=>els.reduce((sum,el)=>sum+Number(el.textContent||0),0));
+  if(tabTotal!==catalog.episodes.length||await page.locator('.story-card').count()===0)throw Error('Catalog omitted entries');
   await page.locator('input[type=search]').fill(String(catalog.episodes[0].uid));if(await page.locator('.story-card').count()!==1)throw Error('Search does not select exact UID');
   await page.locator('select[data-kind=ui]').selectOption('en');await page.reload();if(await page.locator('select[data-kind=ui]').inputValue()!=='en')throw Error('Manual choice not retained');
   if(locale==='ja-JP'){
    const [frame]=await Promise.all([page.waitForEvent('framenavigated',{predicate:f=>f.url().includes('player.html')}),page.locator('.story-card').first().click()]);await waitReady(frame);
    if(await frame.evaluate(()=>storyteller.diagnostics().languages.ui)!=='en')throw Error('Wrapper preference did not reach player');
-   await page.locator('.replay-toolbar button').click();
+   await page.locator('.replay-toolbar button[data-action=fullscreen]').click();
    if(await page.evaluate(()=>document.fullscreenEnabled))await page.waitForFunction(()=>Boolean(document.fullscreenElement));
    if(await page.evaluate(()=>Boolean(document.fullscreenElement)))await page.evaluate(()=>document.exitFullscreen());
    await frame.evaluate(()=>storyteller.changeLanguage({kind:'ui',value:'zh-TW'}));

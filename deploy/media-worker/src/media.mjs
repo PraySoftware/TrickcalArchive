@@ -1,4 +1,5 @@
-const TYPES=new Set(['image/png','audio/wav','font/ttf','application/octet-stream','text/plain; charset=utf-8']);
+const TYPES=new Set(['image/png','audio/wav','audio/mpeg','font/ttf','application/octet-stream','text/plain; charset=utf-8']);
+const REPLICA_ORIGINS=Object.freeze({1:'https://story-assets.praysoftware.moe',2:'https://trickcal-story-assets-2.pages.dev'});
 const ETAG=/^[a-f0-9]{64}$/;
 const error=(status,message,extra={})=>new Response(message,{status,headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff',...extra}});
 const tagsMatch=(header,etag,weak=true)=>header?.split(',').some(value=>value.trim()==='*'||(weak?value.trim().replace(/^W\//,''):value.trim())===etag);
@@ -59,11 +60,12 @@ export function createMediaHandler(manifest,dependencies={}){
    }catch{/* cache failure cannot bypass budget */}
    // Static publication replica is a separate Pages project. No origin credentials go there.
    // Pages does not natively provide 206, so cold ranges keep the bounded PSS path.
-   if(env.ENABLE_STATIC_REPLICA==='true'&&!range){
+   const replicaOrigin=REPLICA_ORIGINS[entry.replica_shard??1];
+   if(env.ENABLE_STATIC_REPLICA==='true'&&!range&&replicaOrigin&&/^[a-f0-9]{32}$/.test(entry.replica_etag??'')){
     try{
      const replicaPath='/'+encodeURIComponent(manifest.release)+path.slice('/trickcal'.length).split('/').map(encodeURIComponent).join('/');
-     const replica=await originFetch(new Request('https://story-assets.praysoftware.moe'+replicaPath,{headers:{'accept-encoding':'identity'},redirect:'manual',signal:AbortSignal.any([request.signal,AbortSignal.timeout(45000)])}));
-     if(replica.status===200&&/^[a-f0-9]{32}$/.test(entry.replica_etag??'')&&replica.headers.get('etag')==='\"'+entry.replica_etag+'\"'&&(!replica.headers.has('content-length')||replica.headers.get('content-length')===String(entry.size))&&!replica.headers.has('content-encoding')){
+     const replica=await originFetch(new Request(replicaOrigin+replicaPath,{headers:{'accept-encoding':'identity'},redirect:'manual',signal:AbortSignal.any([request.signal,AbortSignal.timeout(45000)])}));
+     if(replica.status===200&&replica.headers.get('etag')==='\"'+entry.replica_etag+'\"'&&(!replica.headers.has('content-length')||replica.headers.get('content-length')===String(entry.size))&&!replica.headers.has('content-encoding')){
       outgoingHeaders.set('x-story-delivery','static');
       const reply=new Response(lengthCheckedBody(replica.body,entry.size,ctx),{headers:outgoingHeaders});
       if(cache&&entry.size<=8*1024*1024){const stored=reply.clone();stored.headers.set('cache-control','public, max-age=86400');stored.headers.delete('cloudflare-cdn-cache-control');stored.headers.delete('cdn-cache-control');ctx.waitUntil(cache.put(cacheKey,stored).catch(()=>{}));}

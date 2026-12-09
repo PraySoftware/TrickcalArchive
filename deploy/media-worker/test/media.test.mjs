@@ -38,3 +38,18 @@ test('trusted Pages identity can declare the expected length when CDN streams wi
 test('replica stream truncation or overflow errors its body and cannot populate cache',async()=>{for(const replicaBody of ['abc','abcdefg']){const f=fixture({replica:true,replicaNoLength:true,replicaBody});const r=await f.request();await assert.rejects(r.arrayBuffer());assert.equal(f.stored.size,0)}});
 
 test('external CDN cannot cache a response ahead of request protection',async()=>{for(const replica of [false,true]){const f=fixture({replica});for(const init of [{},{method:'HEAD'},{headers:{Range:'bytes=0-1'}}]){const r=await f.request(path,init);assert.equal(r.headers.get('cloudflare-cdn-cache-control'),'no-store');assert.equal(r.headers.get('cdn-cache-control'),'no-store');assert.match(r.headers.get('cache-control'),/^private,/);}for(const stored of f.stored.values()){assert.equal(stored.headers.get('cloudflare-cdn-cache-control'),null);assert.equal(stored.headers.get('cdn-cache-control'),null);assert.equal(stored.headers.get('cache-control'),'public, max-age=86400');}}});
+
+test('audio/mpeg and allowlisted shard 2 replica route cleanly without untrusted hosts',async()=>{
+ const mp3Path='/trickcal/media/pool/'+sha+'.mp3';
+ const mp3Entry={id,sha256:sha,size:6,type:'audio/mpeg',replica_etag:'c'.repeat(32),replica_shard:2};
+ const calls=[];
+ const handler=createMediaHandler({release:'unit-v2',files:{[mp3Path]:mp3Entry}},{
+  originFetch:async req=>{calls.push(req.url);return new Response('abcdef',{headers:{'content-length':'6','etag':'"'+'c'.repeat(32)+'"'}})},
+  cache:{async match(){},async put(){}},
+ });
+ const env={ENABLE_STATIC_REPLICA:'true',FILE_API_KEY:'k',CF_ACCESS_CLIENT_ID:'i',CF_ACCESS_CLIENT_SECRET:'s',IP_LIMIT:{async limit(){return {success:true}}},ORIGIN_BUDGET:{getByName(){return {async reserve(){return false}}}}};
+ const res=await handler(new Request('https://archive.praysoftware.moe'+mp3Path),env,{waitUntil(){}});
+ assert.equal(res.status,200);
+ assert.equal(res.headers.get('Content-Type'),'audio/mpeg');
+ assert.equal(calls[0],'https://trickcal-story-assets-2.pages.dev/unit-v2/media/pool/'+sha+'.mp3');
+});

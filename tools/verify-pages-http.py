@@ -23,12 +23,13 @@ def run(args):
  assert fetch(base+'data/does-not-exist.json')[0]==404
  status,headers,body=fetch(base+'data/test-catalog.json');catalog=json.loads(body);audit=json.loads((args.pack/'audit/verification.json').read_text(encoding='utf-8'));assert status==200 and 'application/json' in headers['Content-Type'] and len(catalog['episodes'])==audit['accepted']
  manifest=json.loads(args.manifest.read_text(encoding='utf-8'));selected=[]
- for suffix in ['.png','.wav','.skel','.atlas','.ttf']:
+ audio_suffix=next((s for s in ('.mp3','.wav') if any(p.endswith(s) for p in manifest['files'])),'.wav')
+ for suffix in ['.png',audio_suffix,'.skel','.atlas','.ttf']:
   path=next(path for path in manifest['files'] if path.endswith(suffix));entry=manifest['files'][path];url=origin.rstrip('/')+path
   status,headers,body=fetch(url);assert status==200 and hashlib.sha256(body).hexdigest()==entry['sha256'];assert headers.get('Content-Type')==entry['type'];assert headers.get('Set-Cookie') is None and headers.get('Content-Disposition') is None;assert headers.get('Cache-Control','').startswith('private,') and headers.get('CDN-Cache-Control')=='no-store';assert headers.get('CF-Cache-Status') not in ('HIT','STALE','UPDATING')
   assert fetch(url,'HEAD')[1]['Content-Length']==str(entry['size'])
   assert fetch(url,headers={'If-None-Match':headers['ETag']})[0]==304
-  if suffix=='.wav':
+  if suffix in ('.wav','.mp3'):
    status,rh,part=fetch(url,headers={'Range':'bytes=0-1023'});assert status==206 and part==body[:1024] and rh['Content-Range']==f'bytes 0-1023/{entry["size"]}'
    assert fetch(url,headers={'Range':'bytes=999999999999-'})[0]==416
   selected.append(path)
