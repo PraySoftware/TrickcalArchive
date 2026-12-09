@@ -24,9 +24,8 @@ const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
 const finite=(value:unknown,fallback=0)=>{const number=Number(value);return Number.isFinite(number)?number:fallback;};
 const originalUiEffects=new Set(['Cartoon_Boom_1','Flash_1','Explosion_1','Cartoon_Focus_1','Cartoon_Focus_2','Cartoon_Focus_3','Fire_1','Macaron_1','1st_Aniversary','No_Pet_1']);
 
-export function effectCueScale(eventScale:number,tableScale:number,resourceType:number,effectName=''):number{
-  const uiScale=effectName.startsWith('Cartoon_Focus')?0.25:1;
-  return (Math.abs(eventScale)<1.1210387714598537e-44?(tableScale>0?tableScale:1):eventScale)*(resourceType===2?100:uiScale);
+export function effectCueScale(eventScale:number,tableScale:number,resourceType:number,_effectName=''):number{
+  return (Math.abs(eventScale)<1.1210387714598537e-44?(tableScale>0?tableScale:1):eventScale)*(resourceType===2?100:1);
 }
 /** Native PlayCoroutine adds event offsets/delay to the table; only scale has a zero fallback. */
 export function resolveEmoticonCues(event:Event,table:Record<string,EmoticonRow>){
@@ -196,9 +195,6 @@ export class EffectLayer extends Container {
         inlineDefinition=row?.EffectType?this.options.particleDefinitions?.[row.EffectType]:undefined;
       if(!row?.EffectType||(!originalUiEffects.has(row.EffectType)&&!definitionUrl&&!inlineDefinition&&!this.options.createParticle)){
         this.report({code:'unsupported-effect',uid,slot,resource:row?.EffectType,message:'Effect resource has no verified runtime definition.'});continue;
-      }
-      if(row.EffectType.startsWith('Cartoon_Focus')){
-        this.report({code:'unsupported-focus-renderer',uid,slot,resource:row.EffectType,message:'Focus rays are explicitly disabled until the source stretched-billboard projection is reproduced.'});continue;
       }
       if(row.EffectBone){this.report({code:'unsupported-effect-bone',uid,slot,resource:row.EffectType,bone:row.EffectBone,message:'Source effect requires Highlight CG bone attachment.'});continue;}
       if(finite(row.EffectResourceType)===1){this.report({code:'unsupported-effect-resource-type',uid,slot,resource:row.EffectType,message:'Source effect is a UI animation prefab, not a particle resource.'});continue;}

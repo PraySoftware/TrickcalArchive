@@ -58,7 +58,7 @@ test('focus starts after its source Start phase and is deterministic across arbi
   const a=sampleFilterParticles(focus,.3);assert.ok(a.length>0);
   sampleFilterParticles(focus,4);assert.deepEqual(sampleFilterParticles(focus,.3),a);
   assert.ok(a.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.width>=0&&p.height>=0));
-  assert.ok(a.every(p=>Math.abs(p.anchorY-.4)<1e-9),'renderer pivot applies before stretch, in units of original size');
+  assert.ok(a.every(p=>p.mesh&&p.mesh.positions.length===8&&p.mesh.uvs.join(',')==='0,0,0,1,1,1,1,0'),'stretched billboard projects a rotated-UV quad');
 });
 
 test('unknown filter commands are visible diagnostics and clear cancels pending loads',async()=>{

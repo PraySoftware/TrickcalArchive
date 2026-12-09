@@ -106,9 +106,9 @@ test('source RotationBySpeedModule integrates the authored speed range',()=>{
   assert.equal(sampleFilterParticles(d,.25)[0].rotation,-.5);
 });
 
-test('focus-line UI effects use 0.01 while the head-knock boom keeps its authored scale',()=>{
-  assert.equal(effectCueScale(1,0,0,'Cartoon_Focus_1'),.25);
-  assert.equal(effectCueScale(0,2,0,'Cartoon_Focus_2'),.5);
+test('UI effects keep their authored scale while world-unit effects use 100x scale',()=>{
+  assert.equal(effectCueScale(1,0,0,'Cartoon_Focus_1'),1);
+  assert.equal(effectCueScale(0,2,0,'Cartoon_Focus_2'),2);
   assert.equal(effectCueScale(1,0,0,'Cartoon_Boom_1'),1);
   assert.equal(effectCueScale(1,0,2,'FX_Rude_Skill_1_Roar'),100);
 });
@@ -161,6 +161,14 @@ test('effect factories admit original UI prefabs beyond Cartoon Boom and preserv
   layer.enter({Uid:1,EffectUid:[1]},1);await layer.ready;layer.tick(20);
   assert.equal(layer.children.length,1);assert.equal(disposed,0);assert.deepEqual(layer.getDiagnostics(),[]);
   layer.clear();assert.equal(disposed,1);layer.destroy();
+});
+
+test('Cartoon_Focus_1 is admitted by EffectLayer without unsupported-focus-renderer diagnostics',async()=>{
+  const view=new Container();const layer=new EffectLayer({manifest:{actors:{}},emoticonTable:{},effectTable:{'17':{Uid:17,EffectType:'Cartoon_Focus_1',EffectScale:0,EffectResourceType:0}},
+    createParticle:async()=>({view,duration:1,update:()=>{},dispose:()=>{view.destroy();}})});
+  layer.enter({Uid:80,EffectUid:[17],EffectPosY:[100]},1);await layer.ready;layer.tick(.5);
+  assert.equal(layer.children.length,1);assert.equal(view.y,-100);assert.equal(view.scale.x,1);assert.deepEqual(layer.getDiagnostics(),[]);
+  layer.destroy();
 });
 
 

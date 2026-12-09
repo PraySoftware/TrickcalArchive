@@ -75,7 +75,12 @@ function shape(source:Json,random:()=>number):{position:Vec;direction:Vec}{
     const outer=radius+z*tan,inner=outer*(1-thickness),r=Math.sqrt(inner*inner+random()*(outer*outer-inner*inner));
     p={x:Math.cos(theta)*r,y:Math.sin(theta)*r,z};d={x:Math.cos(theta)*Math.sin(Math.atan(tan)),y:Math.sin(theta)*Math.sin(Math.atan(tan)),z:Math.cos(Math.atan(tan))};
   }else throw new Error('Unsupported source particle shape '+source.type);
-  p=rotateEuler({x:p.x*scale.x,y:p.y*scale.y,z:p.z*scale.z},vec(source.m_Rotation));d=rotateEuler(d,vec(source.m_Rotation));
+  p=rotateEuler({x:p.x*scale.x,y:p.y*scale.y,z:p.z*scale.z},vec(source.m_Rotation));
+  if(source.type===10||source.type===11){
+    const dx=d.x*scale.x,dy=d.y*scale.y,dz=d.z*scale.z,len=Math.hypot(dx,dy,dz);
+    if(len>1e-8)d={x:dx/len,y:dy/len,z:dz/len};
+  }
+  d=rotateEuler(d,vec(source.m_Rotation));
   const offset=vec(source.m_Position);p.x+=offset.x;p.y+=offset.y;p.z+=offset.z;return {position:p,direction:d};
 }
 function colorGradient(value:unknown,t:number,random:number):{r:number;g:number;b:number;a:number}{  const gradient=object(value),mode=number(gradient.minMaxState);
@@ -228,11 +233,16 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
     const noise=object(p.NoiseModule),noiseVector=noise.enabled?noiseOffset(basePosition,noise,age,life,mix,birthSeed):{x:0,y:0,z:0};
     const position=rotateQuaternion({x:basePosition.x+noiseVector.x,y:basePosition.y+noiseVector.y,z:basePosition.z+noiseVector.z},emitter.transform.m_LocalRotation);
     const direction=rotateQuaternion(movement,emitter.transform.m_LocalRotation),localPosition=vec(emitter.transform.m_AnchoredPosition??emitter.transform.m_LocalPosition);
-    let width=curve(initial.startSize,birthProgress,random()),height=initial.size3D?curve(initial.startSizeY,birthProgress,random()):width;
-    if(sizes.enabled){const x=curve(sizes.curve,progress,mix);width*=x;height*=sizes.separateAxes?curve(sizes.y,progress,mix):x;}
+    const startWidth=curve(initial.startSize,birthProgress,random()),startHeight=initial.size3D?curve(initial.startSizeY,birthProgress,random()):startWidth;
+    const sizeScaleX=sizes.enabled?curve(sizes.curve,progress,mix):1;
+    const sizeScaleY=sizes.enabled?(sizes.separateAxes?curve(sizes.y,progress,mix):sizeScaleX):1;
+    let width=startWidth*sizeScaleX,height=startHeight*sizeScaleY;
     const initialColor=colorGradient(initial.startColor,birthProgress,random()),overLife=object(p.ColorModule).enabled?colorGradient(object(p.ColorModule).gradient,progress,mix):{r:1,g:1,b:1,a:1};
     const r=emitter.renderer,stretched=r.m_RenderMode===1,pivot=vec(r.m_Pivot),originalHeight=height;
-    if(stretched)height=height*number(r.m_LengthScale,1)+Math.hypot(direction.x,direction.y)*number(r.m_VelocityScale);
+    const speed2D=Math.hypot(direction.x,direction.y);
+    const stretchBase=initial.size3D?startWidth*sizeScaleY:width;
+    const signedLength=stretched?stretchBase*number(r.m_LengthScale,1)+speed2D*number(r.m_VelocityScale):height;
+    if(stretched)height=Math.abs(signedLength);
     const rotation=object(p.RotationModule),angular=rotation.enabled?(Number.isFinite(life)?integral(rotation.curve,progress,mix)*life:curve(rotation.curve,0,mix)*age):0;
     const angular3=(value:unknown)=>value===undefined?0:rotation.enabled?(Number.isFinite(life)?integral(value,progress,mix)*life:curve(value,0,mix)*age):0;
     const angularX=rotation.enabled&&rotation.separateAxes?angular3(rotation.x):0,angularY=rotation.enabled&&rotation.separateAxes?angular3(rotation.y):0;
@@ -258,6 +268,19 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
       }
       const indices=(Array.isArray(mesh.triangles[0])?(mesh.triangles as (number[]|number[][])[]).flat(2):mesh.triangles) as number[];
       meshParticle={positions,uvs:mesh.uv0.flatMap(a=>[a[0],1-a[1]]),indices};
+    }else if(stretched&&!emitter.material.nativeShader){
+      // Unity StretchedBillboard: U runs along velocity (0 at leading head, 1 at trailing tail), V spans width.
+      const dirX=speed2D>1e-8?direction.x/speed2D:0,dirY=speed2D>1e-8?direction.y/speed2D:1;
+      const sideX=-dirY,sideY=dirX;
+      const head=-pivot.y*originalHeight,tail=head-signedLength;
+      const left=(-.5-pivot.x)*width,right=(.5-pivot.x)*width;
+      const cx=position.x+localPosition.x,cy=position.y+localPosition.y;
+      const vtx=(along:number,across:number):[number,number]=>[(cx+dirX*along+sideX*across)*pixel,-(cy+dirY*along+sideY*across)*pixel];
+      meshParticle={
+        positions:[...vtx(head,left),...vtx(head,right),...vtx(tail,right),...vtx(tail,left)],
+        uvs:[0,0,0,1,1,1,1,0],
+        indices:[0,1,2,0,2,3],
+      };
     }
     const uv=object(p.UVModule),singleRow=number(uv.animationType)===1,columns=Math.max(1,number(uv.tilesX,1)),rows=Math.max(1,number(uv.tilesY,1)),total=singleRow?columns:number(uv.mode)===1?Math.max(1,emitter.sprites.length):columns*rows;
     const custom=object(p.CustomDataModule),customData=custom.enabled&&number(custom.mode0)===1?Array.from({length:4},(_,i)=>i<number(custom.vectorComponentCount0,4)?curve(custom['vector0_'+i],progress,mix):0) as [number,number,number,number]:undefined;
@@ -336,10 +359,12 @@ export async function createFilterParticlePlayback(definition:FilterDefinition):
         trails.get(p.id)!.destroy({texture:false,baseTexture:false});trails.delete(p.id);trailHistory.delete(p.id);
       }
       if(p.mesh){
-        if(sprite&&!(sprite instanceof SimpleMesh)){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});sprite=undefined;}
-        if(!sprite){sprite=new SimpleMesh(texture,new Float32Array(p.mesh.positions),new Float32Array(p.mesh.uvs),new Uint16Array(p.mesh.indices),DRAW_MODES.TRIANGLES);sprite.eventMode='none';view.addChild(sprite);sprites[i]=sprite;}
-        else{sprite.vertices=new Float32Array(p.mesh.positions);sprite.texture=texture;}
-        sprite.visible=true;sprite.tint=p.color;sprite.alpha=p.alpha;sprite.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;canvas(sprite,p);continue;
+        let mesh:SimpleMesh|undefined=sprite instanceof SimpleMesh&&sprite.vertices.length===p.mesh.positions.length&&sprite.indices.length===p.mesh.indices.length?sprite:undefined;
+        if(sprite&&!mesh){if('view' in sprite)sprite.dispose();else sprite.destroy({texture:false,baseTexture:false});}
+        if(!mesh){mesh=new SimpleMesh(texture,new Float32Array(p.mesh.positions),new Float32Array(p.mesh.uvs),new Uint16Array(p.mesh.indices),DRAW_MODES.TRIANGLES);mesh.eventMode='none';view.addChild(mesh);sprites[i]=mesh;}
+        else{mesh.vertices=new Float32Array(p.mesh.positions);mesh.uvs=new Float32Array(p.mesh.uvs);mesh.texture=texture;}
+        mesh.visible=true;mesh.position.set(0,0);mesh.scale.set(1);mesh.rotation=0;mesh.skew.set(0);
+        mesh.tint=p.color;mesh.alpha=p.alpha;mesh.blendMode=p.blend==='add'?BLEND_MODES.ADD:BLEND_MODES.NORMAL;canvas(mesh,p);continue;
       }
       if(p.nativeShader){
         if(sprite&&!('view' in sprite)){sprite.destroy({texture:false,baseTexture:false});sprite=undefined;}
