@@ -97,8 +97,6 @@ export class CameraTimeline {
         cue.shake = shakePoints(hash(`${event.EpisodeUid ?? ''}/${event.Uid ?? ''}/${slot}/${x}/${y}/${duration}`),
           x===0 ? 10 : 10*x,y===0 ? 10 : 10*y);
         this.report('Shake使用事件参数的确定seed；Unity随机seed与随机轨迹未恢复，不等同原版逐帧路径。');
-      } else if (type!==20 && duration>0) {
-        this.report('普通镜头暂用OutQuad默认缓动；尚未验证原会话是否改写DOTween默认ease。');
       }
       this.cues.push(cue);
       this.duration = Math.max(this.duration,delay+duration);

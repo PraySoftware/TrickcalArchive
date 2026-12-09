@@ -79,3 +79,21 @@ test('Clear text retires with source Bounce2 for .2 seconds independently of ent
     p.tick(normalOutro-.001);assert.ok(retiring(p));p.tick(.001);assert.equal(retiring(p),undefined);
   }
 });
+test('multi-card retiring queue retains overlapping rapid advances without dropping earlier cards',()=>{
+  const episode:StoryEpisode={uid:1,chapterUid:1,title:'',characters:{},texts:{a:'一',b:'二',c:'三'},events:{
+    10:{Uid:10,EpisodeUid:1,NextEvent:20,TextType:1,TextIndex:'a'},
+    20:{Uid:20,EpisodeUid:1,NextEvent:30,TextType:3,TextIndex:'b'},
+    30:{Uid:30,EpisodeUid:1,NextEvent:0,TextType:15,TextIndex:'c'},
+  }};
+  const p=new StoryPlayer(episode);p.start();
+  p.completeText();p.advance(); // 10 retires (0.2s)
+  p.tick(.05);
+  p.completeText();p.advance(); // 20 retires (0.1s) while 10 still has 0.15s left
+  const queue=p.snapshot().retiringPresentations??[];
+  assert.equal(queue.length,2,'both overlapping cards remain in the retiring queue');
+  assert.deepEqual(queue.map(q=>q.eventUid),[10,20]);
+  p.tick(.11);
+  assert.deepEqual((p.snapshot().retiringPresentations??[]).map(q=>q.eventUid),[10],'shorter anime outro finishes first');
+  p.tick(.05);
+  assert.equal(p.snapshot().retiringPresentations,undefined);
+});

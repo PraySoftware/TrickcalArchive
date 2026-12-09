@@ -69,7 +69,10 @@ export class MindControls extends Container {
       if(this.dead){view.destroy({children:true});return;}
       this.views.set(kind,view);this.addChild(view);view.applySourceStrings();
       const elastic=this.options.layout.components?.find(c=>c.path===root&&c.className==='ButtonElastic'),elasticNode=view.getNode(root);
-      if(elastic&&elasticNode&&elastic.data.state===1)this.elastic.set(kind,{node:elasticNode,motion:new MindButtonElastic({x:elasticNode.scale.x,y:elasticNode.scale.y},elastic.data)});
+      if(elastic&&elasticNode&&elastic.data.state===1){
+        view.protectTransform(root,{scale:true});
+        this.elastic.set(kind,{node:elasticNode,motion:new MindButtonElastic({x:elasticNode.scale.x,y:elasticNode.scale.y},elastic.data)});
+      }
       const node=view.getNode(path);
       if(node){
         node.eventMode='static';node.interactiveChildren=false;node.cursor='pointer';

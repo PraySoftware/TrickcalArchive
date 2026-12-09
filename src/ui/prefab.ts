@@ -111,6 +111,7 @@ const color = (c: any) =>
 export class PrefabView extends Container {
   private tmpLibrary?: TmpFontLibrary;
   private entries = new Map<string, Entry>();
+  private protectedTransforms = new Map<string, { position?: boolean; scale?: boolean; rotation?: boolean }>();
   private screenWidth: number;
   private screenHeight: number;
   private updateDepth=0;
@@ -120,14 +121,20 @@ export class PrefabView extends Container {
     path?: string;
     [key: string]: unknown;
   }[] = [];
+  private layout: UILayout;
+  private manifest: UIManifest;
+  private subtree: string;
   private constructor(
-    private layout: UILayout,
-    private manifest: UIManifest,
-    private subtree: string,
+    layout: UILayout,
+    manifest: UIManifest,
+    subtree: string,
     width: number,
     height: number,
   ) {
     super();
+    this.layout = layout;
+    this.manifest = manifest;
+    this.subtree = subtree;
     this.screenWidth = width;
     this.screenHeight = height;
     this.eventMode = "passive";
@@ -499,6 +506,11 @@ export class PrefabView extends Container {
         this.placeEntries();
       }
   }
+  /** Protect transform axes owned by active tweens/animations so layout passes cannot snap them back. */
+  protectTransform(path: string, axes: { position?: boolean; scale?: boolean; rotation?: boolean } | null) {
+    if (!axes || (!axes.position && !axes.scale && !axes.rotation)) this.protectedTransforms.delete(path);
+    else this.protectedTransforms.set(path, { ...axes });
+  }
   private placeEntries() {
     const width = this.screenWidth,
       height = this.screenHeight;
@@ -511,12 +523,17 @@ export class PrefabView extends Container {
       );
       e.width = r.width;
       e.height = r.height;
-      e.view.position.set(r.x + r.pivotX, r.y + r.pivotY);
+      const locked = this.protectedTransforms.get(e.node.path);
+      if (!locked?.position) e.view.position.set(r.x + r.pivotX, r.y + r.pivotY);
       e.view.pivot.set(r.pivotX, r.pivotY);
-      const scale = e.rect.m_LocalScale;
-      e.view.scale.set(scale?.x ?? 1, scale?.y ?? 1);
-      const q = e.rect.m_LocalRotation;
-      e.view.rotation = q ? -Math.atan2(2 * q.w * q.z, 1 - 2 * q.z * q.z) : 0;
+      if (!locked?.scale) {
+        const scale = e.rect.m_LocalScale;
+        e.view.scale.set(scale?.x ?? 1, scale?.y ?? 1);
+      }
+      if (!locked?.rotation) {
+        const q = e.rect.m_LocalRotation;
+        e.view.rotation = q ? -Math.atan2(2 * q.w * q.z, 1 - 2 * q.z * q.z) : 0;
+      }
       this.layoutVisual(e);
     }
   }

@@ -33,6 +33,7 @@ export interface StorySnapshot {
   discontinuous:boolean;
   presentation?:TextPresentationState;
   retiringPresentation?:RetiringPresentation;
+  retiringPresentations?:RetiringPresentation[];
 }
 
 export function plainText(text:string):string {
@@ -97,25 +98,26 @@ export class StoryPlayer {
   private voiceDuration=0;
   private voiceReplayVersion=0;
   private presentation?:TextPresentation;
-  private retiringPresentation?:RetiringPresentation;
+  private retiringPresentations:RetiringPresentation[]=[];
   readonly mind:MindController<DialogueEvent>;
   constructor(episode:StoryEpisode){this.episode=episode;this.mind=new MindController(episode.events);}
   subscribe(listener:(s:StorySnapshot)=>void):()=>void {this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private emit(){const snapshot=this.snapshot();for(const listener of this.listeners)listener(snapshot);}
   snapshot():StorySnapshot {
+    const latestRetiring=this.retiringPresentations.at(-1);
     return {epoch:this.epoch,phase:this.phase,event:this.event,
       characters:this.event?this.episode.characters[String(this.event.Uid)]:undefined,
       text:this.text,plainText:this.plain,visibleCharacters:Math.min(Math.floor(this.revealed),this.letters.length),
       totalCharacters:this.letters.length,choices:this.choices(),history:[...this.history],
       elapsed:this.elapsed,auto:this.auto,paused:this.paused,discontinuous:this.discontinuous,
       ...(this.presentation?{presentation:this.presentation.state}:{}),
-      ...(this.retiringPresentation?{retiringPresentation:{...this.retiringPresentation}}:{})};
+      ...(latestRetiring?{retiringPresentation:{...latestRetiring},retiringPresentations:this.retiringPresentations.map(r=>({...r}))}:{})};
   }
   start(){this.history=[];this.recorded.clear();this.enter(Math.min(...Object.keys(this.episode.events).map(Number)),true);}
   private enter(uid:number,discontinuous=false){
     this.discontinuous=discontinuous;
     this.presentation=undefined;
-    if(discontinuous)this.retiringPresentation=undefined;
+    if(discontinuous)this.retiringPresentations=[];
     this.epoch++;this.voiceReplayVersion++;this.automatic.clear();this.elapsed=0;this.revealed=0;this.visualComplete=false;this.effectsComplete=true;this.voiceDuration=0;
     this.event=this.episode.events[String(uid)]??null;
     this.mind.setCurrent(this.event,{reset:discontinuous});
@@ -217,9 +219,9 @@ export class StoryPlayer {
   private retireText(){
     const kind=this.presentation?.kind;
     if(kind&&kind!=='title'&&kind!=='info'&&this.event){
-      this.retiringPresentation={kind,phase:'outro',time:0,
+      this.retiringPresentations.push({kind,phase:'outro',time:0,
         duration:kind==='normal'?textMotionTiming.normalOutro:kind==='clear'?textMotionTiming.clearOutro:kind==='anime'?textMotionTiming.animeOutro:textPresentationTiming.narrationOutro,
-        eventUid:this.event.Uid,epoch:this.epoch,...(kind==='narration'?{}:{motion:kind==='anime'?'fade' as const:'bounce' as const})};
+        eventUid:this.event.Uid,epoch:this.epoch,...(kind==='narration'?{}:{motion:kind==='anime'?'fade' as const:'bounce' as const})});
       this.presentation=undefined;
     }
   }
@@ -239,9 +241,10 @@ export class StoryPlayer {
   }
   tick(dt:number){
     if(!Number.isFinite(dt)||dt<=0||this.paused)return;
-    if(this.retiringPresentation){
-      this.retiringPresentation.time=Math.min(this.retiringPresentation.duration,this.retiringPresentation.time+Math.min(dt,1));
-      if(this.retiringPresentation.time+1e-12>=this.retiringPresentation.duration)this.retiringPresentation=undefined;
+    if(this.retiringPresentations.length){
+      const step=Math.min(dt,1);
+      for(const item of this.retiringPresentations)item.time=Math.min(item.duration,item.time+step);
+      this.retiringPresentations=this.retiringPresentations.filter(item=>item.time+1e-12<item.duration);
       this.emit();
     }
     if(!this.event||this.phase==='ended'||this.phase==='choice')return;

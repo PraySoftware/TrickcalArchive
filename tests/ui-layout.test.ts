@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveRect, childOrder } from "../src/ui/layout.ts";
+import { PrefabView } from "../src/ui/prefab.ts";
 test("Unity 64-bit child IDs match string component IDs after JSON number parsing", () => {
   const children = JSON.parse(
     '[{"m_PathID":9042254800452473941},{"m_PathID":9091156287489347783}]',
@@ -77,4 +78,29 @@ test("stretch anchor reference respects noncentral pivot", () => {
   assert.ok(Math.abs(r.y - 50) < 1e-9);
   assert.ok(Math.abs(r.width - 620) < 1e-9);
   assert.equal(r.height, 410);
+});
+test("PrefabView.protectTransform prevents resize/setActive layout passes from clobbering active popup scale/slide tweens", async () => {
+  const layout = {
+    runtimeLayout: true,
+    nodes: [
+      { path: "PopupRoot", active: true, transform: { m_AnchorMin: { x: 0.5, y: 0.5 }, m_AnchorMax: { x: 0.5, y: 0.5 }, m_SizeDelta: { x: 400, y: 300 }, m_AnchoredPosition: { x: 0, y: 0 }, m_Pivot: { x: 0.5, y: 0.5 }, m_LocalScale: { x: 1, y: 1, z: 1 } } },
+      { path: "PopupRoot/Child", active: true, transform: { m_AnchorMin: { x: 0, y: 0 }, m_AnchorMax: { x: 1, y: 1 }, m_SizeDelta: { x: 0, y: 0 }, m_Pivot: { x: 0.5, y: 0.5 }, m_LocalScale: { x: 1, y: 1, z: 1 } } },
+    ],
+    images: [],
+    texts: [],
+    components: [],
+  };
+  const view = await PrefabView.create(layout as any, { ui: {} }, "PopupRoot", 1000, 600);
+  const root = view.getNode("PopupRoot")!;
+  view.protectTransform("PopupRoot", { scale: true, position: true });
+  root.scale.set(0.01);
+  root.y = 950;
+  view.setActive("PopupRoot/Child", false);
+  view.resize(1200, 800);
+  assert.equal(root.scale.x, 0.01, "protected scale must not snap back to 1 during async layout pass");
+  assert.equal(root.y, 950, "protected slide position must not snap back during async layout pass");
+  view.protectTransform("PopupRoot", null);
+  view.resize(1200, 800);
+  assert.equal(root.scale.x, 1, "unprotected scale restores to authored RectTransform scale");
+  view.destroy();
 });

@@ -120,8 +120,8 @@ export class StoryPopupLayer extends Container {
   private raycastPaths = new WeakMap<UILayout,string[]>();
   private backgroundPress=new Map<number,{outside:boolean}>();
   private soundLayout?: UILayout;
-  private scaleMotion?: {target:Container;motion:PopupScaleMotion};
-  private slideMotion?: {target:Container;motion:PopupSlideMotion};
+  private scaleMotion?: {view:PrefabView;path:string;target:Container;motion:PopupScaleMotion};
+  private slideMotion?: {view:PrefabView;path:string;target:Container;motion:PopupSlideMotion};
   private popupAnimator?: {view:PrefabView;animation:PopupAnimator;time:number};
   private branchViews:PrefabView[]=[];
   private branchAnimation?:PrefabAnimation;
@@ -340,11 +340,16 @@ export class StoryPopupLayer extends Container {
         if(target&&rect){
           const anchorY=target.y+(source?.transform.m_AnchoredPosition?.y??0);
           const motion=new PopupSlideMotion(popupBottomStartY(anchorY,rect.height,this.options.screenHeight??this.options.height),target.y);
-          target.y=motion.y;this.slideMotion={target,motion};
+          view.protectTransform(root,{position:true});
+          target.y=motion.y;this.slideMotion={view,path:root,target,motion};
         }
       }else if(appear===5){
         const target=view.getNode(root);
-        if(target){const motion=new PopupScaleMotion();target.scale.set(motion.scale);this.scaleMotion={target,motion};}
+        if(target){
+          const motion=new PopupScaleMotion();
+          view.protectTransform(root,{scale:true});
+          target.scale.set(motion.scale);this.scaleMotion={view,path:root,target,motion};
+        }
       }else if(appear===10){
         if(this.options.popupAnimations){
           const animation=new PopupAnimator(this.options.popupAnimations,layout,root);
@@ -1013,8 +1018,8 @@ export class StoryPopupLayer extends Container {
       if(next.text!==previous.text)view.setText(path,next.text);
       view.setTextReveal(path,next.visible);
     }
-    if(this.scaleMotion){const {target,motion}=this.scaleMotion;motion.tick(dt);target.scale.set(motion.scale);if(motion.done)this.scaleMotion=undefined;}
-    if(this.slideMotion){const {target,motion}=this.slideMotion;motion.tick(dt);target.y=motion.y;if(motion.done)this.slideMotion=undefined;}
+    if(this.scaleMotion){const {view,path,target,motion}=this.scaleMotion;motion.tick(dt);target.scale.set(motion.scale);if(motion.done){view.protectTransform(path,null);this.scaleMotion=undefined;}}
+    if(this.slideMotion){const {view,path,target,motion}=this.slideMotion;motion.tick(dt);target.y=motion.y;if(motion.done){view.protectTransform(path,null);this.slideMotion=undefined;}}
     if(this.popupAnimator){const motion=this.popupAnimator;motion.time+=dt;motion.view.applyAnimation(motion.animation.sample(motion.time),motion.time);}
     for(const motion of this.branchAnimators){motion.time+=dt;motion.view.applyAnimation(motion.animation.sample(motion.time),motion.time);}
     let selectedSlot:number|undefined;
@@ -1056,8 +1061,8 @@ export class StoryPopupLayer extends Container {
     ++this.revision;
     if(this.open)this.popupSound('close');
     this.soundLayout=undefined;
-    this.scaleMotion?.motion.cancel();this.scaleMotion=undefined;
-    this.slideMotion?.motion.cancel();this.slideMotion=undefined;
+    if(this.scaleMotion){this.scaleMotion.view.protectTransform(this.scaleMotion.path,null);this.scaleMotion.motion.cancel();this.scaleMotion=undefined;}
+    if(this.slideMotion){this.slideMotion.view.protectTransform(this.slideMotion.path,null);this.slideMotion.motion.cancel();this.slideMotion=undefined;}
     this.popupAnimator=undefined;
     this.settingsPreview=undefined;
     this.branchViews=[];this.branchSelection=undefined;this.branchAnimation=undefined;this.branchAnimators=[];this.interactiveChildren=true;

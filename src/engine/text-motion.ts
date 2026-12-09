@@ -12,10 +12,10 @@ export const textMotionTiming=Object.freeze({
   clearIntro:.5,clearOutro:0.20000000298023224,
 });
 
-/** Only the independently verified first-episode classes are enabled here. */
+/** Source DialogueText subclasses mapped to verified intro/outro state-machine kinds. */
 export function getTextMotion(textType:number,rawBubbleMove=0):{kind:OrdinaryTextKind;moveType:number}|undefined {
-  if(textType===13)return {kind:'anime',moveType:getBubbleMoveType(textType,rawBubbleMove)};
+  if([3,13,14,15].includes(textType))return {kind:'anime',moveType:getBubbleMoveType(textType,rawBubbleMove)};
   if(textType===7)return {kind:'clear',moveType:getBubbleMoveType(textType,rawBubbleMove)};
-  if(textType===8||textType===9)return {kind:'normal',moveType:getBubbleMoveType(textType,rawBubbleMove)};
+  if([0,1,2,8,9,10,11].includes(textType))return {kind:'normal',moveType:getBubbleMoveType(textType,rawBubbleMove)};
   return undefined;
 }
