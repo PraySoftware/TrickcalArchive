@@ -246,6 +246,9 @@ try {
   for (const [label, ep, uid, tick] of [
     ['fx-rude-roar', 101001004, 525, 0.35],
     ['fx-explosion-1', 101001006, 340, 0.35],
+    ['fx-kommy-waterfall', 101005004, 1350, 1.25],
+    ['fx-naia-splash', 101006004, 340, 0.35],
+    ['fx-augment-29-subemitter', 101005005, 340, 0.45],
     ['filter-oldfilm-1', 101001005, 700, 0.6],
     ['filter-confetti-trail', 101007002, 1160, 1.2],
     ['filter-sunny-2-l', 101006010, 960, 1.0],

@@ -8,7 +8,38 @@ export const NATIVE_PARTICLE_SHADERS=new Set([
   'Shader Graphs/FX_UV_Offset_ab',
   'Shader Graphs/FX_Simple_Dissolve_Gradient',
   'Shader Graphs/FX_TEX_Tint_Front',
+  'Shader Graphs/FX_TEX_Tint',
 ]);
+
+/** Recovered literal GLSL300ES fragment for Shader Graphs/FX_TEX_Tint (supports _Main_Tex_Alpha red-channel alpha & _Main_Tex_Mul gain). */
+const FX_TEX_TINT_FRAGMENT=`#version 300 es
+precision highp float;
+precision highp int;
+#define UNITY_UNIFORM uniform
+uniform vec2 _GlobalMipBias;
+UNITY_UNIFORM float _Main_Tex_Mul;
+UNITY_UNIFORM vec2 _Main_Tex_Tiling;
+UNITY_UNIFORM float _Main_Tex_Alpha;
+uniform mediump sampler2D _Main_Tex;
+in highp vec4 vs_INTERP0;
+in highp vec4 vs_INTERP1;
+layout(location = 0) out mediump vec4 SV_Target0;
+void main() {
+  vec4 tex = texture(_Main_Tex, vs_INTERP0.xy * _Main_Tex_Tiling, _GlobalMipBias.x);
+  float alpha = (_Main_Tex_Alpha != 0.0) ? tex.r : tex.a;
+  vec3 rgb = tex.rgb * _Main_Tex_Mul;
+  SV_Target0 = vec4(rgb, alpha) * vs_INTERP1;
+  return;
+}`;
+
+export function needsTexTintShader(emitter:FilterEmitter):boolean {
+  if(emitter.material.shaderName!=='Shader Graphs/FX_TEX_Tint')return false;
+  const saved=emitter.material.data?.m_SavedProperties as {m_Floats?:[string,number][];m_Colors?:[string,{r:number;g:number}] []}|undefined;
+  const floats=Object.fromEntries(saved?.m_Floats??[]);
+  const colors=Object.fromEntries(saved?.m_Colors??[]);
+  const tiling=colors._Main_Tex_Tiling;
+  return Boolean(floats._Main_Tex_Alpha)||((floats._Main_Tex_Mul??1)!==1)||Boolean(tiling&&(tiling.r!==1||tiling.g!==1));
+}
 
 /** Transport bridge for literal GLES3 fragment shaders exported from Unity Shader Graphs. */
 const vertex=`#version 300 es
@@ -50,7 +81,7 @@ function parseUniformTypes(fragment:string){
 }
 
 export function createNativeParticleMesh(emitter:FilterEmitter):NativeParticleMesh {
-  const source=emitter.material.nativeShader;
+  const source=emitter.material.nativeShader??(emitter.material.shaderName==='Shader Graphs/FX_TEX_Tint'?{language:'GLSL300ES',fragment:FX_TEX_TINT_FRAGMENT,sourceSha256:'recovered-fx-tex-tint'}:undefined);
   if(!NATIVE_PARTICLE_SHADERS.has(emitter.material.shaderName)||source?.language!=='GLSL300ES'){
     throw new Error('Unverified native particle fragment: '+emitter.material.shaderName);
   }
@@ -73,9 +104,12 @@ void main()`)
     typedColors[name]=t==='vec2'?rgba.slice(0,2):t==='vec3'?rgba.slice(0,3):rgba;
   }
   const transform=emitter.material.textureTransform??{},scale=transform.m_Scale as {x?:number;y?:number}|undefined,offset=transform.m_Offset as {x?:number;y?:number}|undefined;
-  const textureRole=emitter.material.textureRole??'_MainTex';
+  const textureRole=emitter.material.textureRole??(samplers[0]||'_MainTex');
   const customInput=/\bvs_INTERP2\b/.test(source.fragment)?1:0;
   const uniforms:Record<string,unknown>={
+    _Main_Tex_Mul:1,
+    _Main_Tex_Alpha:0,
+    _Main_Tex_Tiling:[1,1],
     ...floats,
     ...typedColors,
     _RGB:(rawColors._RGB??[0,0]).slice(0,2),
@@ -119,7 +153,13 @@ void main()`)
       shader.uniforms.particleColor=p.nativeShader?.color??[1,1,1,p.alpha];
       shader.uniforms.customData=p.nativeShader?.customData??[0,0,0,0];
       if(p.mesh){
-        const pos=new Float32Array(p.mesh.positions),uvs=new Float32Array(p.mesh.uvs),idx=new Uint16Array(p.mesh.indices);
+        const pos=new Float32Array(p.mesh.positions),idx=new Uint16Array(p.mesh.indices);
+        const uvRect=texture._uvs;
+        const uvs=new Float32Array(p.mesh.uvs.length);
+        if(p.textureFrame){
+          const du=uvRect.x1-uvRect.x0,dv=uvRect.y3-uvRect.y0;
+          for(let k=0;k<p.mesh.uvs.length;k+=2){uvs[k]=uvRect.x0+p.mesh.uvs[k]*du;uvs[k+1]=uvRect.y0+p.mesh.uvs[k+1]*dv;}
+        }else uvs.set(p.mesh.uvs);
         geometry.getBuffer('aVertexPosition').update(pos);
         geometry.getBuffer('aTextureCoord').update(uvs);
         if(!wasMesh||meshVertLen!==pos.length||meshIdxLen!==idx.length){

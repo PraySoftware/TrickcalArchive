@@ -6,7 +6,7 @@ import {
   hashString as hash,integrateUnityCurve as integral,maximumUnityCurve as maximumCurve,packRgb,particleRng as rng,
   rotateEulerRad,rotateQuaternion,sampleNoiseOffset as noiseOffset,sampleShapeModule as shape,type JsonRecord as Json,type Vec3 as Vec,
 } from './unity-particle/math.ts';
-import {createNativeParticleMesh,NATIVE_PARTICLE_SHADERS,type NativeParticleMesh} from './native-particle-material.ts';
+import {createNativeParticleMesh,NATIVE_PARTICLE_SHADERS,needsTexTintShader,type NativeParticleMesh} from './native-particle-material.ts';
 
 export interface FilterMesh {vertices:number[][];uv0:number[][];triangles:number[]|number[][]|number[][][]}
 export interface FilterDefinition {
@@ -300,7 +300,7 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
       }
       const indices=(Array.isArray(mesh.triangles[0])?(mesh.triangles as (number[]|number[][])[]).flat(2):mesh.triangles) as number[];
       meshParticle={positions,uvs:mesh.uv0.flatMap(a=>[a[0],1-a[1]]),indices};
-    }else if(stretched&&!emitter.material.nativeShader){
+    }else if(stretched){
       // Unity StretchedBillboard: U runs along velocity (0 at leading head, 1 at trailing tail), V spans width.
       const dirX=speed2D>1e-8?direction.x/speed2D:0,dirY=speed2D>1e-8?direction.y/speed2D:1;
       const sideX=-dirY,sideY=dirX;
@@ -318,6 +318,7 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
     const frameProgress=uv.enabled?curve(uv.frameOverTime,progress,mix)*number(uv.cycles,1)+curve(uv.startFrame,0,mix)/total:0,
       frame=Math.min(total-1,Math.floor(((frameProgress%1)+1)%1*total)),textureFrame=uv.enabled&&number(uv.mode)===0?{x:frame%columns/columns,y:(singleRow?number(uv.rowIndex,0):Math.floor(frame/columns))/rows,width:1/columns,height:1/rows}:undefined;
     const rgba:[number,number,number,number]=[initialColor.r*overLife.r,initialColor.g*overLife.g,initialColor.b*overLife.b,clamp01(initialColor.a*overLife.a)];
+    const useNativeShader=Boolean(emitter.material.nativeShader)||needsTexTintShader(emitter);
     result.push({
       id:ctx.idPrefix+emitter.path+'#'+birth.time.toFixed(6)+'#'+birth.index,emitterPath:emitter.path,
       textureUrl:uv.enabled&&number(uv.mode)===1?emitter.sprites[frame]?.url??'':emitter.material.textureUrl??emitter.sprites[0]?.url??'',
@@ -326,7 +327,7 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
       anchorX:.5-number(pivot.x),anchorY:.5-number(pivot.y)*(height?originalHeight/height:1),
       color:packRgb(rgba[0],rgba[1],rgba[2]),alpha:rgba[3],rgba,progress,mix,
       blend:number(object(emitter.material.blend.destBlend).val)===1?'add':'normal',mesh:meshParticle,
-      nativeShader:emitter.material.nativeShader?{time:shaderTime,color:rgba,customData}:undefined,
+      nativeShader:useNativeShader?{time:shaderTime,color:rgba,customData}:undefined,
     });
   }
   return result;

@@ -121,9 +121,12 @@ test('source ClampVelocityModule caps the integrated speed before projection',()
   assert.ok(Math.abs(p.x)<=.5+1e-9);
 });
 
-test('FX_TEX_Tint is accepted as the original plain tint shader',()=>{
+test('FX_TEX_Tint is accepted as the original plain tint shader and routes _Main_Tex_Alpha/Mul to nativeShader',()=>{
   const d=fixture();d.emitters[0].material.shaderName='Shader Graphs/FX_TEX_Tint';
   assert.doesNotThrow(()=>sampleFilterParticles(d,.25));
+  d.emitters[0].material.data={m_SavedProperties:{m_Floats:[['_Main_Tex_Alpha',1],['_Main_Tex_Mul',10]],m_Colors:[]}};
+  const p=sampleFilterParticles(d,.25)[0];
+  assert.ok(p.nativeShader,'FX_TEX_Tint with _Main_Tex_Alpha=1 must route to native GLSL shader to avoid opaque boxes');
 });
 
 test('TrailModule is accepted for the playback ribbon instead of being dropped',()=>{
