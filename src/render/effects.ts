@@ -11,10 +11,12 @@ export interface EmoticonRow {
 }
 export interface EffectRow {Uid:number;EffectType?:string;[key:string]:unknown}
 export interface EffectDiagnostic {code:string;message:string;slot?:number;uid?:number;epoch?:number;eventUid?:number;episodeUid?:number;[key:string]:unknown}
-export interface EmoticonCue {slot:number;uid:number;animation:string;x:number;y:number;scaleX:number;scaleY:number;rotation:number;delay:number;duration?:number;hideAfter?:number;loop?:boolean}
+export interface EmoticonCue {depth?:number;slot:number;uid:number;animation:string;x:number;y:number;scaleX:number;scaleY:number;rotation:number;delay:number;duration?:number;hideAfter?:number;loop?:boolean}
 export interface EmoticonPlayback {view:Container;duration:number;update:(seconds:number)=>void;dispose:()=>void}
 export interface EffectLayerOptions {
   manifest:{actors:Record<string,ActorAsset>;effectResources?:Record<string,string>};emoticonTable:Record<string,EmoticonRow>;effectTable?:Record<string,EffectRow>;
+  /** Native Effect1, Effect2 and Effect3 hosts, respectively TextFront, TextBack and HeroBack. */
+  particlePlanes?:readonly [Container,Container,Container];
   /** Optional deterministic loader seam. The default loads the exact manifest Spine asset. */
   createEmoticon?:(asset:ActorAsset,cue:EmoticonCue)=>Promise<EmoticonPlayback>;
   createParticle?:(resource:string,cue:EmoticonCue)=>Promise<EmoticonPlayback>;
@@ -155,7 +157,11 @@ export class EffectLayer extends Container {
       if(row.EffectBone){this.report({code:'unsupported-effect-bone',uid,slot,resource:row.EffectType,bone:row.EffectBone,message:'Source effect requires Highlight CG bone attachment.'});continue;}
       if(finite(row.EffectResourceType)===1){this.report({code:'unsupported-effect-resource-type',uid,slot,resource:row.EffectType,message:'Source effect is a UI animation prefab, not a particle resource.'});continue;}
       const eventScale=finite(array(event.EffectScale)[slot]),tableScale=finite(row.EffectScale),scale=effectCueScale(eventScale,tableScale,finite(row.EffectResourceType),String(row.EffectType));
-      particleCues.push({slot,uid,animation:row.EffectType,x:finite(array(event.EffectPosX)[slot])+finite(row.EffectX),y:-(finite(array(event.EffectPosY)[slot])+finite(row.EffectY)),
+      const depth=Number(array(event.EffectDepth)[slot]??0);
+      if(!Number.isInteger(depth)||depth<0||depth>2){
+        this.report({code:'unsupported-effect-depth',uid,slot,depth,message:'Unknown native effect depth.'});continue;
+      }
+      particleCues.push({slot,uid,depth,animation:row.EffectType,x:finite(array(event.EffectPosX)[slot])+finite(row.EffectX),y:-(finite(array(event.EffectPosY)[slot])+finite(row.EffectY)),
         scaleX:scale,scaleY:scale,rotation:-finite(row.EffectRotation)*Math.PI/180,delay:Math.max(0,finite(array(event.EffectDelay)[slot])+finite(row.EffectDelay)),duration:finite(row.EffectTime)>0?finite(row.EffectTime):undefined,
         loop:Boolean(row.EffectLoop||array(event.EffectLoop)[slot])});
     }
@@ -185,7 +191,12 @@ export class EffectLayer extends Container {
       scheduled.playback=playback;const {cue}=scheduled;
       playback.view.position.set(cue.x,cue.y);const assetScale=particle?1:(asset.scale??1);playback.view.scale.set(cue.scaleX*assetScale,cue.scaleY*assetScale);
       playback.view.rotation=cue.rotation;playback.view.visible=false;playback.view.eventMode='none';
-      this.addChild(playback.view);this.advance(scheduled);
+      const host=particle&&this.options.particlePlanes?this.options.particlePlanes[cue.depth??0]:this;
+      // Preloads may finish out of order. Preserve source slot order within each native plane.
+      const next=this.scheduled.slice(this.scheduled.indexOf(scheduled)+1).find(item=>item.playback?.view.parent===host);
+      if(next?.playback)host.addChildAt(playback.view,host.getChildIndex(next.playback.view));
+      else host.addChild(playback.view);
+      this.advance(scheduled);
     })).then(()=>{});
   }
   private advance(scheduled:Scheduled){

@@ -125,3 +125,22 @@ test('destroy invalidates pending results and invalid deltas never move the time
   const layer=new EffectLayer(options);layer.enter({Uid:90,EmoticonUid:[95],EmoticonDelay:[1]},1);
   layer.tick(-1);layer.tick(Infinity);layer.destroy();finish(fake);await flush();assert.equal(fake.disposed,1);
 });
+
+test('native depth routes particles into three independent planes in slot order even after late loads',async()=>{
+  const planes=[new Container(),new Container(),new Container()] as const;
+  const pending=new Map<number,(p:EmoticonPlayback)=>void>();
+  const layer=new EffectLayer({manifest,emoticonTable:table,particlePlanes:planes,
+    effectTable:{'1':{Uid:1,EffectType:'Flash_1'}},createParticle:(_,cue)=>new Promise(resolve=>pending.set(cue.slot,resolve))});
+  layer.enter({Uid:1,EffectUid:[1,1,1],EffectDepth:[0,1,2]},1);
+  const first=[playback(1),playback(1),playback(1)];
+  for(const i of [2,1,0])pending.get(i)!(first[i]);
+  await layer.ready;
+  for(const i of [0,1,2])assert.equal(first[i].view.parent,planes[i]);
+  layer.enter({Uid:2,EffectUid:[1,1,1],EffectDepth:[1,1,99]},2);
+  const second=[playback(1),playback(1)];
+  for(const i of [1,0])pending.get(i)!(second[i]);
+  await layer.ready;
+  assert.deepEqual(planes[1].children.map(v=>second.findIndex(p=>p.view===v)),[0,1]);
+  assert.ok(layer.getDiagnostics().some(d=>d.code==='unsupported-effect-depth'&&d.slot===2));
+  layer.destroy();for(const plane of planes){assert.equal(plane.children.length,0);plane.destroy();}
+});

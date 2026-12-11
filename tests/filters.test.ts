@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Container} from 'pixi.js';
 import {readFileSync} from 'node:fs';
-import {FilterLayer,parseFilterColor,sampleFilterParticles,type FilterPlayback,type FilterDefinition} from '../src/render/filters.ts';
+import {FilterLayer,bloomSettings,parseFilterColor,sampleFilterParticles,type FilterPlayback,type FilterDefinition} from '../src/render/filters.ts';
 
 const definition=(name:string)=>JSON.parse(readFileSync(new URL('../public/data/filters/'+name+'.runtime.json',import.meta.url),'utf8')) as FilterDefinition;
 const spotlight=definition('Spotlight_1'),focus=definition('Cartoon_Focus_Filter_2');
@@ -66,4 +66,13 @@ test('unknown filter commands are visible diagnostics and clear cancels pending 
   const layer=new FilterLayer({manifest:{},width:10,height:10,createResource:()=>new Promise(r=>resolve=r)});
   layer.enter({FilterType:[3,2],Filter:['Spotlight_1','unknown']},1);layer.clear();resolve(playback);await Promise.resolve();
   assert.equal(playback.disposed,1);assert.equal(layer.children.length,0);assert.ok(layer.getDiagnostics().some(d=>d.code==='unsupported-filter-type'));layer.destroy();
+});
+
+test('bloom parameters reflect the selected event and leave native data untouched',()=>{
+  const row={BloomActive:true,BloomIntensity:2.5,BloomScatter:.7,BloomThreshold:1.2};
+  assert.deepEqual(bloomSettings(row),{intensity:2.5,scatter:.7,threshold:1.2});
+  assert.equal(bloomSettings({...row,BloomActive:false}),null);
+  assert.deepEqual(bloomSettings({...row,BloomIntensity:-1,BloomScatter:9,BloomThreshold:NaN}),
+    {intensity:0,scatter:1,threshold:0});
+  assert.equal(row.BloomThreshold,1.2);
 });

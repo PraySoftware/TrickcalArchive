@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {StoryPlayer,inheritedState,inheritPresentation,buildEpisode,type StoryEpisode} from '../src/engine/story.ts';
+import {monitorRoute} from '../src/engine/monitor-route.ts';
 function player(branch=false){
  const events={10:{Uid:10,EpisodeUid:1,NextEvent:30,HiddenEvent:20,TextType:0,TextIndex:'a',...(branch?{Branchs:[40],BranchTexts:['d']}:{} )},20:{Uid:20,EpisodeUid:1,NextEvent:0,DialogueEventType:1,TextType:0,TextIndex:'b'},30:{Uid:30,EpisodeUid:1,NextEvent:0,TextType:0,TextIndex:'c'},40:{Uid:40,EpisodeUid:1,NextEvent:0,TextType:0,TextIndex:'d'}};
  const p=new StoryPlayer({uid:1,chapterUid:1,title:'',events,characters:{},texts:{a:'surface',b:'inner',c:'next',d:'branch'}} as StoryEpisode);p.start();return p;
@@ -38,4 +39,10 @@ test('live arrival keeps background and music from the actual incoming route',()
  const seek=inheritedState(ep,4), walked=inheritPresentation(events[4],inheritedState(ep,3));
  assert.deepEqual([seek.BG?.[0],seek.BGM],['left','leftBgm']);
  assert.deepEqual([walked.BG?.[0],walked.BGM],['right','rightBgm']);
+ const route=monitorRoute(ep,4,[{id:1,seconds:9},{id:3,seconds:2.75},{id:4,seconds:1}],'jpn')!;
+ assert.deepEqual([route.authored.BG?.[0],route.authored.BGM,route.musicBase],['right','rightBgm',2.75]);
+ assert.deepEqual(route.prior.map(({event,seconds})=>[event.Uid,seconds]),[[1,9],[3,2.75]]);
+ assert.equal(monitorRoute(ep,4,[{id:1,seconds:1},{id:4,seconds:1}],'jpn'),undefined);
+ events[1]=Object.assign(events[1],{BGM:'rightBgm'});
+ assert.equal(monitorRoute(ep,4,[{id:1,seconds:9},{id:3,seconds:2.75},{id:4,seconds:1}],'jpn')!.musicBase,11.75);
 });

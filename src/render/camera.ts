@@ -129,6 +129,12 @@ export class CameraTimeline {
   }
 
   get timing(){return {seconds:this.duration,loops:this.loop};}
+  get cueDurations(){return this.cues.map(({slot,duration})=>({index:slot,seconds:duration}));}
+  /** Use the same planned origin as playback when editing the end of a single cue. */
+  editPose(slot:number,x:number,y:number,value:number) {
+    const cue=this.cues.find(item=>item.slot===slot);
+    return cue && {base:{...cue.base},target:this.target(cue.base,cue.type,x,y,value)};
+  }
   isRunning():boolean { return this.loop || this.elapsed<this.duration; }
 
   getDiagnostics():string[] { return [...this.diagnostics]; }

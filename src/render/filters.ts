@@ -1,5 +1,5 @@
 import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
-import {Assets,BLEND_MODES,Container,DRAW_MODES,Geometry,Mesh,Shader,Sprite,SimpleMesh,Texture,Rectangle,Matrix,type IDestroyOptions} from 'pixi.js';
+import {Assets,BlurFilter,Filter,CLEAR_MODES,type FilterSystem,type RenderTexture,BLEND_MODES,Container,DRAW_MODES,Geometry,Mesh,Shader,Sprite,SimpleMesh,Texture,Rectangle,Matrix,type IDestroyOptions} from 'pixi.js';
 import {
   asArray as array,asFinite as finite,asNumber as number,asObject as object,asVec3 as vec,clamp01,
   doubleIntegrateUnityCurve as accelerationIntegral,evalCurveJson as curve,evaluateUnityMinMaxGradient as colorGradient,
@@ -42,6 +42,61 @@ export interface FilterLayerOptions {
 export function parseFilterColor(raw:string):{color:number;alpha:number}|undefined {
   const match=/^#([a-f\d]{6})([a-f\d]{2})?$/i.exec(raw);
   return match?{color:parseInt(match[1],16),alpha:match[2]?parseInt(match[2],16)/255:1}:undefined;
+}
+
+export interface BloomSettings {intensity:number;scatter:number;threshold:number}
+
+/** URP uses HDR prefiltering and a downsample pyramid. This LDR preview exposes
+ * the three native controls without modifying or quantizing authored values. */
+export function bloomSettings(event:Record<string,unknown>):BloomSettings|null {
+  if(!event.BloomActive)return null;
+  const value=(key:string)=>{const n=Number(event[key]);return Number.isFinite(n)?Math.max(0,n):0;};
+  return {intensity:value('BloomIntensity'),scatter:Math.min(1,value('BloomScatter')),threshold:value('BloomThreshold')};
+}
+
+export class DialogueBloomFilter extends Filter {
+  private bright=new Filter(undefined,`
+    varying vec2 vTextureCoord;
+    uniform sampler2D uSampler;
+    uniform float threshold;
+    void main(void){
+      vec4 color=texture2D(uSampler,vTextureCoord);
+      float brightness=max(max(color.r,color.g),color.b);
+      float weight=max(brightness-threshold,0.0)/max(brightness,0.0001);
+      gl_FragColor=vec4(color.rgb*weight,color.a);
+    }`,{threshold:1});
+  private diffuse=new BlurFilter(6,2);
+  constructor(){
+    super(undefined,`
+      varying vec2 vTextureCoord;
+      uniform sampler2D uSampler;
+      uniform sampler2D glow;
+      uniform float intensity;
+      void main(void){
+        vec4 base=texture2D(uSampler,vTextureCoord);
+        vec3 halo=texture2D(glow,vTextureCoord).rgb*intensity;
+        gl_FragColor=vec4(base.rgb+halo,max(base.a,max(max(halo.r,halo.g),halo.b)));
+      }`,{glow:Texture.EMPTY,intensity:0});
+    this.diffuse.repeatEdgePixels=true;
+  }
+  configure(settings:BloomSettings){
+    this.uniforms.intensity=settings.intensity;
+    this.bright.uniforms.threshold=settings.threshold;
+    this.diffuse.blur=2+settings.scatter*18;
+  }
+  override apply(manager:FilterSystem,input:RenderTexture,output:RenderTexture,clear:CLEAR_MODES){
+    const highlights=manager.getFilterTexture(input),halo=manager.getFilterTexture(input);
+    try{
+      manager.applyFilter(this.bright,input,highlights,CLEAR_MODES.CLEAR);
+      this.diffuse.apply(manager,highlights,halo,CLEAR_MODES.CLEAR);
+      this.uniforms.glow=halo;
+      manager.applyFilter(this,input,output,clear);
+    }finally{
+      this.uniforms.glow=Texture.EMPTY;
+      manager.returnFilterTexture(highlights);manager.returnFilterTexture(halo);
+    }
+  }
+  override destroy(){this.bright.destroy();this.diffuse.destroy();super.destroy();}
 }
 
 const supportedModules=new Set([

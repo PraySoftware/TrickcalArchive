@@ -7,13 +7,14 @@ import type {MindRevertAnimation} from '../ui/mind-button-motion.ts';
 import {MindEffects,type MindEffectsDefinition} from './mind-effects.ts';
 import {StoryPlayer,eventPath,inheritedState,inheritPresentation,type StorySnapshot,type DialogueEvent} from '../engine/story.ts';
 import {AudioDirector} from '../engine/audio.ts';
+import type {monitorRoute} from '../engine/monitor-route.ts';
 import {characterTransform,rgbaToHex,scenarioTextColor,type CameraState} from './model.ts';
 import {CameraTimeline} from './camera.ts';
 import {TransitionLayer,type TransitionData} from './transitions.ts';
 import {TmpTextBox,TmpFontLibrary,layoutTmpText,type TmpFontFile} from './tmp-text.ts';
 import {MoveTimeline,type MoveRow,type MoveTarget} from './moves.ts';
 import {EffectLayer,type EmoticonRow,type EffectRow} from './effects.ts';
-import {FilterLayer,parseFilterColor} from './filters.ts';
+import {FilterLayer,parseFilterColor,DialogueBloomFilter,bloomSettings,type BloomSettings} from './filters.ts';
 import {Spine} from '@esotericsoftware/spine-pixi';
 import {bubbleOffset} from './bubble-motion.ts';
 import {InteractionAudio,type InteractionData} from '../engine/interactions.ts';
@@ -45,6 +46,10 @@ export interface SceneOptions {app:Application;manifest:GameManifest;layout:UILa
 export class StoryScene {
   readonly root=new Container();
   readonly world=new Container();
+  private program=new Container();
+  private particlePlanes=[new Container(),new Container(),new Container()] as const;
+  private bloom?:DialogueBloomFilter;
+  private bloomState:BloomSettings|null=null;
   readonly actors=new ActorLayer({onInteraction:event=>this.onInteraction(event),onEndRequest:event=>event.gesture==='tickle'&&(this.interactionAudio?.deferEnd(event.slot,event.apply)??false)});
   readonly audio:AudioDirector;
   readonly scriptReactions:ScriptReactionDirector;
@@ -101,6 +106,7 @@ export class StoryScene {
   private dead=false;
   private backgroundKey='';
   private presentationEvent?:DialogueEvent;
+  private pendingMonitorRoute?:ReturnType<typeof monitorRoute>;
   private cgKey='';
   private previousUid=0;
   private moveProxies=new WeakMap<Container,MoveTarget>();
@@ -134,7 +140,7 @@ export class StoryScene {
       return bone?{x:bone.worldX,y:bone.worldY}:undefined;
     }});
     this.interactionAudio=new InteractionAudio(options.interactionData,(key,channel)=>this.audio.playCue(key,channel),sound=>this.audio.stopCue(sound),{onEffect:event=>{this.interactions.push({...event,phase:'effect'});void this.interactionEffects.play({slot:event.slot,effectId:event.effectId,bone:'Character_Pat'});},onInterrupted:slot=>this.actors.cancelPendingEnd(slot)});
-    this.effects=new EffectLayer({manifest:options.manifest,emoticonTable:options.emoticonTable,effectTable:options.effectTable,onSound:key=>this.audio.playCue(key,'sfx')});
+    this.effects=new EffectLayer({particlePlanes:this.particlePlanes,manifest:options.manifest,emoticonTable:options.emoticonTable,effectTable:options.effectTable,onSound:key=>this.audio.playCue(key,'sfx')});
     this.filters=new FilterLayer({manifest:options.manifest,width:this.width,height:this.height});
     this.transitions=new TransitionLayer({data:options.transitionData,manifest:options.manifest,width:this.width,height:this.height});
     this.specialEvents=new SpecialEventDispatcher(options.specialEventPorts??{profile:{getName:()=>options.playerName,requestName:async()=>{throw Error('Name entry requires an embedding profile port');}}});
@@ -162,12 +168,14 @@ export class StoryScene {
     this.cgBackground.eventMode='static';
     this.foregroundCG.addChild(this.cgBackground,this.cg);
     const sourceOrder=sourceLayerOrder(options.layout);
-    const worldLayers:[string,Container][]=[['Background',this.background],['BackgroundCG',this.backgroundCG],['Hero',this.actors],['CG',this.foregroundCG]];
+    const worldLayers:[string,Container][]=[['Background',this.background],['BackgroundCG',this.backgroundCG],['Effect3',this.particlePlanes[2]],['Hero',this.actors],['CG',this.foregroundCG]];
     if(worldLayers.some(([name])=>!sourceOrder.includes(name)))throw Error('Source dialogue layer order is incomplete');
     worldLayers.sort((a,b)=>sourceOrder.indexOf(a[0])-sourceOrder.indexOf(b[0]));
-    this.world.addChild(...worldLayers.map(([,view])=>view),this.effects);
+    this.world.addChild(...worldLayers.map(([,view])=>view));
     // DialogueFilterLayer.IsControllableCamera is false in the native player.
-    this.root.addChild(this.world,this.filters);
+    this.program.addChild(this.world,this.filters,this.particlePlanes[1]);
+    this.program.filterArea=options.app.screen;
+    this.root.addChild(this.program);
     options.app.stage.addChild(this.root);
     options.app.stage.eventMode='static';options.app.stage.hitArea=options.app.screen;
     options.app.stage.on('pointertap',this.advance);
@@ -198,9 +206,10 @@ export class StoryScene {
     const paths=['FixText/NormalText','FixText/AnimeText','FixText/NarrationText','FixText/ClearText','FixText/FullScreenText','FixText/ScrollText','FixText/InfoText','FixText/NormalTextNews','FixText/NarrationTextNews','MangaText/MangaNormalText','MangaText/MangaNarrationText','TitleText/TitleText'];
     const loaded=await Promise.all(paths.map(async path=>[path,await PrefabView.create(['TitleText/TitleText','FixText/InfoText'].includes(path)?{...this.options.layout,runtimeLayout:true}:this.options.layout,this.storyManifest(),ROOT+'/'+path,this.width,this.height)] as const));
     if(this.dead){loaded.forEach(([,v])=>v.destroy({children:true}));return;}
-    for(const [path,view] of loaded){this.views.set(path,view);view.visible=false;this.root.addChild(view);}
+    for(const [path,view] of loaded){this.views.set(path,view);view.visible=false;this.program.addChild(view);}
     await Promise.all([this.controls.load(),this.mindControls.load()]);
     // Source WindowDialogue siblings: Manga/Fix/Title text < Mind < Transition < UI.
+    this.program.addChild(this.effects,this.particlePlanes[0]);
     this.root.addChild(this.mindBackground,this.mindEffects,this.movieView,this.transitions,this.controls,this.mindControls);this.resize();
     this.unsubscribe=this.options.player.subscribe(s=>this.update(s));
     this.options.player.start();
@@ -371,6 +380,7 @@ export class StoryScene {
     if(s.phase==='ended'&&previous?.phase!=='ended')this.options.onAction('ended');
   }
   private async enter(s:StorySnapshot){
+    const route=this.pendingMonitorRoute;this.pendingMonitorRoute=undefined;
     this.monitorChoiceTime=undefined;
     const version=++this.version;this.ready=false;this.elapsed=0;
     // Native end/next is a popup over the current story, not an empty scene.
@@ -386,7 +396,7 @@ export class StoryScene {
     this.interactionEffects.clear();
     const previous=this.options.player.episode.events[String(this.previousUid)];
     const isSeek=s.discontinuous||!previous||!(previous.NextEvent===s.event.Uid||previous.HiddenEvent===s.event.Uid||previous.Branchs?.includes(s.event.Uid));
-    const authored=isSeek?inheritedState(this.options.player.episode,s.event.Uid):inheritPresentation(s.event,this.presentationEvent);
+    const authored=route?.authored??(isSeek?inheritedState(this.options.player.episode,s.event.Uid):inheritPresentation(s.event,this.presentationEvent));
     const event:DialogueEvent={...authored,BGM:resolveSpecialBGM(authored,this.options.player.episode.events,this.audioLanguage)};
     const special=await this.specialEvents.enter({epoch:s.epoch,event,text:s.text,audioLanguage:this.audioLanguage,events:this.options.player.episode.events});
     if(this.dead||version!==this.version)return;
@@ -396,11 +406,13 @@ export class StoryScene {
     this.effects.enter(event,s.epoch);
     const clearReentry=Number(event.DialogueEventType)===1||(!s.discontinuous&&previous?.TextType===event.TextType&&(Number(previous.DialogueEventType)===1||Boolean(previous.TextIndex)));
     this.clearTextClip=clearReentry?'Dialogue_ClearText_ReEntry':'Dialogue_ClearText_Entry';
-    if(isSeek)this.reconstructCamera(event.Uid);
+    if(isSeek)this.reconstructCamera(event.Uid,route?.prior);
     this.filters.enter(event,s.epoch,isSeek);
+    this.bloomState=bloomSettings(event);this.updateBloom();
     this.previousUid=event.Uid;
     this.presentationEvent=authored;
     if(this.monitor)this.options.player.setVoiceDuration(this.monitorVoiceDurations[String(event.Uid)]??0,s.epoch);
+    if(this.monitor&&isSeek&&!event.BGM)this.audio.clearMusic();
     this.audio.enter({...event,Voice:dialogueVoiceKey(event,this.options.manifest.scriptReactionSpeakers)},s.epoch,seconds=>this.options.player.setVoiceDuration(seconds,s.epoch));
     this.scriptReactions.enter(event,this.options.manifest.scriptReactionSpeakers??{heroes:{},npcs:[]});
     this.setupCameras(event);
@@ -450,9 +462,11 @@ export class StoryScene {
     this.cameraTimeline.enter(event);
     this.tickCamera(0);
   }
-  private reconstructCamera(target:number){
+  private reconstructCamera(target:number,prior?:{event:DialogueEvent;seconds:number}[]){
     const replay=new CameraTimeline();
-    for(const event of eventPath(this.options.player.episode,target).slice(0,-1)){
+    if(prior){
+      for(const {event,seconds} of prior){replay.enter(event);replay.tick(seconds);}
+    }else for(const event of eventPath(this.options.player.episode,target).slice(0,-1)){
       replay.enter({...event,CameraLoop:[false,false,false,false,false]});replay.tick(Math.max(4,...nums(event.CameraDelay))+Math.max(4,...nums(event.CameraTime)));
     }
     this.cameraTimeline.reset(replay.state);this.camera=replay.state;
@@ -463,8 +477,12 @@ export class StoryScene {
     this.applyCamera();
   }
   private applyCamera(){
-    this.world.position.set(this.width/2+this.camera.x,this.height/2-this.camera.y);
-    this.world.scale.set(this.camera.scaleX,this.camera.scaleY);this.world.rotation=-this.camera.rotation;
+    // The native Effect and Emoticon layers have IsControllableCamera=true.
+    // Their text-relative siblings share the world transform despite drawing outside it.
+    for(const plane of [this.world,this.effects,this.particlePlanes[0],this.particlePlanes[1]]){
+      plane.position.set(this.width/2+this.camera.x,this.height/2-this.camera.y);
+      plane.scale.set(this.camera.scaleX,this.camera.scaleY);plane.rotation=-this.camera.rotation;
+    }
     for(const key of ['MangaText/MangaNormalText','MangaText/MangaNarrationText']){
       const view=this.views.get(key);if(view){view.position.set(this.camera.x,-this.camera.y);view.rotation=-this.camera.rotation;}
     }
@@ -627,7 +645,7 @@ export class StoryScene {
     const pending=Promise.all([this.body.ready,PrefabView.create(this.options.layout,this.storyManifest(),root,this.width,this.height)]).then(([,replacement])=>{
       if(this.dead){replacement.destroy({children:true});return;}
       replacement.resize(this.width,this.height);replacement.visible=false;this.views.set(key,replacement);
-      this.root.addChildAt(replacement,this.root.getChildIndex(this.mindBackground!));
+      this.program.addChildAt(replacement,this.program.getChildIndex(this.effects));
     });
     this.narrationReplacement=pending;
     try{await pending;}finally{if(this.narrationReplacement===pending)this.narrationReplacement=undefined;}
@@ -663,18 +681,33 @@ export class StoryScene {
     if(this.monitor)this.updateMonitor();
   }
   get eventTime(){return this.monitorChoiceTime??this.elapsed;}
+  cameraEditPose(slot:number,x:number,y:number,value:number){
+    return this.cameraTimeline.editPose(slot,x,y,value);
+  }
+  showCameraEditPose(pose?:CameraState){
+    this.camera=pose??this.cameraTimeline.state;this.applyCamera();
+  }
   get timingResources(){return {moveTable:this.options.moveTable,transitions:this.options.transitionData};}
+  get monitorVoiceLanguage(){return this.audioLanguage;}
   setMonitorVoiceDurations(durations:Record<string,number>){
     this.monitorVoiceDurations=durations;
     const event=this.last?.event,seconds=event&&durations[String(event.Uid)];
     if(typeof seconds==='number'&&seconds>0)this.options.player.setVoiceDuration(seconds,this.epoch);
   }
-  prepareMonitorSeek(){this.actors.clear();this.moves.clear();this.clearRetiredNarration();}
+  prepareMonitorSeek(route?:ReturnType<typeof monitorRoute>){this.pendingMonitorRoute=route;this.actors.clear();this.moves.clear();this.clearRetiredNarration();}
   setMonitorPaused(value:boolean){this.monitorPaused=value;this.movie.setPaused(value||Boolean(this.last?.paused));}
+  private updateBloom(){
+    if(this.bloomState?.intensity&&this.monitor?.effects!==false){
+      this.bloom??=new DialogueBloomFilter();this.bloom.configure(this.bloomState);
+      this.program.filters=[this.bloom];
+    }else this.program.filters=null;
+  }
   setMonitorDisplay(settings:NonNullable<StoryScene['monitor']>){
     this.monitor=settings;
     this.setControlsSuppressed(true);
     this.effects.renderable=settings.effects;
+    for(const plane of this.particlePlanes)plane.renderable=settings.effects;
+    this.updateBloom();
     this.filters.renderable=settings.effects;
     this.transitions.renderable=settings.effects;
     this.mindEffects.renderable=settings.effects;
@@ -704,9 +737,9 @@ export class StoryScene {
       }
     }
   }
-  getDiagnostics(){return {ready:this.ready,event:this.last?.event?.Uid,camera:this.camera,cameraDiagnostics:this.cameraTimeline.getDiagnostics(),bodyPath:this.currentBodyPath,scene:this.diagnostics,actors:this.actors.getDiagnostics(),moves:this.moves.getDiagnostics(),effects:this.effects.getDiagnostics(),interactionEffects:this.interactionEffects.getDiagnostics(),costumeEffects:this.costumeEffects.getDiagnostics(),filters:this.filters.getDiagnostics(),transitions:this.transitions.getDiagnostics(),audio:this.audio.diagnostics,activeAudio:this.audio.getActivePlayback(),ui:[...this.views.values()].flatMap(v=>v.getDiagnostics()),controls:this.controls.getDiagnostics(),mind:{state:this.options.player.mind.snapshot(),diagnostics:this.mindControls.getDiagnostics()}};}
+  getDiagnostics(){return {ready:this.ready,event:this.last?.event?.Uid,camera:this.camera,cameraDiagnostics:this.cameraTimeline.getDiagnostics(),bodyPath:this.currentBodyPath,scene:this.diagnostics,actors:this.actors.getDiagnostics(),moves:this.moves.getDiagnostics(),effects:this.effects.getDiagnostics(),interactionEffects:this.interactionEffects.getDiagnostics(),costumeEffects:this.costumeEffects.getDiagnostics(),filters:this.filters.getDiagnostics(),bloom:this.bloomState&&{...this.bloomState,preview:'Pixi LDR approximation'},transitions:this.transitions.getDiagnostics(),audio:this.audio.diagnostics,activeAudio:this.audio.getActivePlayback(),ui:[...this.views.values()].flatMap(v=>v.getDiagnostics()),controls:this.controls.getDiagnostics(),mind:{state:this.options.player.mind.snapshot(),diagnostics:this.mindControls.getDiagnostics()}};}
   whenReady(){return this.pendingEntry;}
-  destroy(){this.scriptReactions.clear();this.specialEvents.clear();this.movie.clear();this.movieTransition?.finish();this.compositeFade.clear();this.clearRetiredNarration();this.dead=true;this.version++;this.moves.clear();this.interactionAudio.clear();this.interactionEffects.destroy();this.costumeEffects.destroy();this.effects.destroy({children:true});this.unsubscribe?.();this.audio.stop();this.options.app.stage.off('pointertap',this.advance);this.body.removeFromParent();this.body.destroy();this.actors.destroy({children:true});this.controls.destroy({children:true});for(const view of this.views.values())view.destroy({children:true});this.root.destroy({children:true});}
+  destroy(){this.scriptReactions.clear();this.specialEvents.clear();this.movie.clear();this.movieTransition?.finish();this.compositeFade.clear();this.clearRetiredNarration();this.dead=true;this.version++;this.program.filters=null;this.bloom?.destroy();this.moves.clear();this.interactionAudio.clear();this.interactionEffects.destroy();this.costumeEffects.destroy();this.effects.destroy({children:true});this.unsubscribe?.();this.audio.stop();this.options.app.stage.off('pointertap',this.advance);this.body.removeFromParent();this.body.destroy();this.actors.destroy({children:true});this.controls.destroy({children:true});for(const view of this.views.values())view.destroy({children:true});this.root.destroy({children:true});}
 }
 
 

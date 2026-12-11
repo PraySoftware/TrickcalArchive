@@ -22,6 +22,26 @@ test('event SFX play once even when SFXLoop requests looping, while BGM loops',(
   assert.deepEqual(sounds.map(sound=>sound.plays),[1,1,1]);
 });
 
+test('monitor scrub resumes an event sound from its own onset and keeps reaction on its source',()=>{
+  const {audio,sounds}=fixture();
+  audio.pause();
+  audio.enter({Voice:'voice',SFX:['effect','other'],SFXDelay:[0,.5]},1,()=>{});
+  audio.playReaction('interaction');audio.tick(.75);audio.seekMonitor(.75,0);audio.resume();
+  assert.deepEqual(sounds.map(s=>[s.src,s.currentTime,s.plays]),[
+    ['/voice',.75,1],['/effect',.75,1],['/interaction',.75,1],['/other',.25,1]]);
+});
+
+test('music fades on the stage clock, uses a single source and continues across an inherited event',()=>{
+  const {audio,sounds}=fixture();
+  audio.enter({BGM:'music',BGMFadeTime:2},1,()=>{});
+  assert.equal(sounds[0].volume,0);
+  audio.tick(.5);assert.equal(sounds[0].volume,.0625);
+  audio.enter({},2,()=>{});audio.tick(1.5);assert.equal(sounds[0].volume,.25);
+  audio.enter({BGM:'other',BGMFadeTime:1},3,()=>{});
+  assert.equal(sounds[0].paused,true);assert.equal(sounds[1].volume,0);
+  audio.tick(.5);assert.equal(sounds[1].volume,.125);
+});
+
 test('delayed SFX ignore loop flags and start once across later ticks',()=>{
   const {audio,sounds}=fixture();
   audio.enter({SFX:['effect'],SFXLoop:[true],SFXDelay:[.5],SFXVolume:[.4]},1,()=>{});

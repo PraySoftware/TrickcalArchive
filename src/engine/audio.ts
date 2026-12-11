@@ -78,6 +78,7 @@ class WebAudioSfxPort extends EventTarget implements AudioPort {
   private playToken=0;
   private pool:WebAudioSfxPool;
   constructor(pool:WebAudioSfxPool,url:string){super();this.pool=pool;this.src=url;}
+  seekPaused(seconds:number){this.offset=this.currentTime=Math.max(0,seconds);}
   get volume(){return this._volume;}
   set volume(value:number){this._volume=value;if(this.gainNode)this.gainNode.gain.value=value;}
   private detach(){
@@ -156,6 +157,7 @@ export class AudioDirector {
   private sfxPool:WebAudioSfxPool|null;
   private bgm:AudioPort|null=null;
   private bgmName='';
+  private musicFade?:{from:number;to:number;duration:number;elapsed:number};
   private voice:AudioPort|null=null;
   private reaction:AudioPort|null=null;
   private effects:AudioPort[]=[];
@@ -169,6 +171,7 @@ export class AudioDirector {
   private active=new Set<AudioPort>();
   private suspended=false;
   private monitorOffsets=new WeakMap<AudioPort,number>();
+  private effectStarts=new WeakMap<AudioPort,number>();
   readonly diagnostics:string[]=[];
   constructor(sources:Record<string,string>,factory?:()=>AudioPort,sfxPool?:WebAudioSfxPool|null){
     this.sources=sources;
@@ -196,9 +199,16 @@ export class AudioDirector {
     if(this.voice)this.stopCue(this.voice);this.voice=null;
     for(const sound of this.effects){this.active.delete(sound);sound.pause();this.resumeSounds.delete(sound);this.blocked.delete(sound);}this.effects=[];
     const bgm=String(event.BGM??'');
+    const targetGain=Number(event.BGMVolume??1),fadeTime=Number(event.BGMFadeTime??0);
     if(bgm&&bgm!==this.bgmName){
-      if(this.bgm){this.active.delete(this.bgm);this.bgm.pause();this.resumeSounds.delete(this.bgm);this.blocked.delete(this.bgm);}this.bgm=this.make(bgm,'bgm',Number(event.BGMVolume??1));this.bgmName=bgm;
-    }else if(this.bgm){this.gains.set(this.bgm,{channel:'bgm',gain:Number(event.BGMVolume??1)});this.bgm.volume=this.volumes.bgm*Number(event.BGMVolume??1);}
+      if(this.bgm)this.stopCue(this.bgm);
+      this.musicFade=undefined;this.bgm=this.make(bgm,'bgm',fadeTime>0?0:targetGain);this.bgmName=bgm;
+    }
+    if(this.bgm&&this.musicFade?.to!==targetGain){
+      const from=this.gains.get(this.bgm)?.gain??targetGain;
+      this.musicFade=fadeTime>0&&from!==targetGain?{from,to:targetGain,duration:fadeTime,elapsed:0}:undefined;
+      if(!this.musicFade)this.setMusicGain(targetGain);
+    }
     const voice=String(event.Voice??'');
     if(voice){
       this.voice=this.make(voice,'voice',Number(event.VoiceVolume??1));
@@ -210,11 +220,29 @@ export class AudioDirector {
     const volumes=Array.isArray(event.SFXVolume)?event.SFXVolume:[];
     sfx.forEach((name,index)=>{
       if(typeof name!=='string'||!name)return;
-      const run=()=>{if(this.generation===generation){const sound=this.make(name,'sfx',Number(volumes[index]??1));if(sound)this.effects.push(sound);}};
-      const delay=Number(delays[index]??0);if(delay>0)this.pending.push({remaining:delay,run});else run();
+      const delay=Number(delays[index]??0);
+      const run=()=>{
+        if(this.generation!==generation)return;
+        const sound=this.make(name,'sfx',Number(volumes[index]??1));
+        if(sound){this.effects.push(sound);this.effectStarts.set(sound,Math.max(0,delay));}
+      };
+      if(delay>0)this.pending.push({remaining:delay,run});else run();
     });
   }
-  tick(dt:number){const due:Pending[]=[];this.pending=this.pending.filter(p=>{p.remaining-=dt;if(p.remaining<=0){due.push(p);return false;}return true;});for(const p of due)p.run();}
+  private setMusicGain(gain:number){
+    if(!this.bgm)return;
+    this.gains.set(this.bgm,{channel:'bgm',gain});
+    this.bgm.volume=Math.max(0,Math.min(1,this.volumes.bgm*gain));
+  }
+  tick(dt:number){
+    if(this.musicFade){
+      const fade=this.musicFade;fade.elapsed=Math.min(fade.duration,fade.elapsed+dt);
+      this.setMusicGain(fade.from+(fade.to-fade.from)*fade.elapsed/fade.duration);
+      if(fade.elapsed===fade.duration)this.musicFade=undefined;
+    }
+    const due:Pending[]=[];this.pending=this.pending.filter(p=>{p.remaining-=dt;if(p.remaining<=0){due.push(p);return false;}return true;});
+    for(const p of due)p.run();
+  }
   playCue(key:string,channel:'sfx'|'voice'='sfx'){if(channel==='voice')return this.replayVoice(key);const sound=this.make(key,channel);if(sound)this.effects.push(sound);return sound;}
   /** Voice replay shares the native voice channel without restarting the event/BGM. */
   replayVoice(key:string,gain=1,onDuration?:(seconds:number)=>void):AudioPort|null {
@@ -241,10 +269,16 @@ export class AudioDirector {
   resume(){if(!this.suspended)return;this.suspended=false;for(const sound of this.resumeSounds)if(this.active.has(sound)&&!sound.ended&&!this.finished.has(sound))void sound.play().catch(error=>{if(this.active.has(sound)&&error?.name!=='AbortError')this.blocked.add(sound);});this.resumeSounds.clear();}
   unlock(){this.sfxPool?.unlock();if(this.suspended)return;for(const sound of this.blocked)if(!this.finished.has(sound))void sound.play().then(()=>this.blocked.delete(sound)).catch(()=>{});}
   get monitorMusicTime(){return this.bgm?.currentTime??0;}
+  clearMusic(){
+    if(this.bgm)this.stopCue(this.bgm);
+    this.bgm=null;this.bgmName='';this.musicFade=undefined;
+  }
   seekMonitor(voiceTime:number,musicTime:number){
-    for(const sound of [...this.effects])this.stopCue(sound);
     const seek=(sound:AudioPort|null,time:number,loop:boolean)=>{
       if(!sound)return;
+      if(sound instanceof WebAudioSfxPort){
+        sound.seekPaused(time);return;
+      }
       const update=()=>{
         const requested=this.monitorOffsets.get(sound);
         if(requested===undefined||!this.active.has(sound)||!Number.isFinite(sound.duration)||sound.duration<=0)return;
@@ -256,7 +290,11 @@ export class AudioDirector {
       if(!this.monitorOffsets.has(sound)&&!Number.isFinite(sound.duration))sound.addEventListener('loadedmetadata',update,{once:true});
       this.monitorOffsets.set(sound,Math.max(0,time));update();
     };
-    seek(this.voice,voiceTime,false);seek(this.bgm,musicTime,true);
+    for(const sound of [...this.effects]){
+      const start=this.effectStarts.get(sound);
+      if(start===undefined)this.stopCue(sound);else seek(sound,voiceTime-start,false);
+    }
+    seek(this.voice,voiceTime,false);seek(this.reaction,voiceTime,false);seek(this.bgm,musicTime,true);
   }
   getActivePlayback():{bgm?:string;voice?:string;reaction?:string;effects:string[]}{
     const keyOf=(sound:AudioPort|null)=>sound&&this.active.has(sound)?sound.sourceKey:undefined;
@@ -267,5 +305,5 @@ export class AudioDirector {
       effects:this.effects.filter(s=>this.active.has(s)&&s.sourceKey).map(s=>s.sourceKey!),
     };
   }
-  stop(){this.generation++;this.pending=[];if(this.voice)this.stopCue(this.voice);this.stopReaction();this.pause();this.active.clear();this.resumeSounds.clear();this.blocked.clear();this.suspended=false;this.bgm=null;this.voice=null;this.effects=[];this.bgmName='';}
+  stop(){this.generation++;this.pending=[];if(this.voice)this.stopCue(this.voice);this.stopReaction();this.pause();this.active.clear();this.resumeSounds.clear();this.blocked.clear();this.suspended=false;this.bgm=null;this.musicFade=undefined;this.voice=null;this.effects=[];this.bgmName='';}
 }

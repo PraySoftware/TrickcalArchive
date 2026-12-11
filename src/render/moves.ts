@@ -479,6 +479,10 @@ export class MoveTimeline {
     const groups = [...this.timelines.values()].flatMap(t => t.groups);
     return { seconds: Math.max(0, ...groups.map(group => group.period)), loops: groups.some(group => group.loop) };
   }
+  get channelEnds() {
+    return [...this.timelines].flatMap(([slot,timeline]) =>
+      timeline.groups.map(group => ({index:slot*5+group.id,end:group.period})));
+  }
   isRunning(slot?: number): boolean {
     const active = (t: Timeline) =>
       t.groups.some((g) => g.loop) || t.jobs.some((j) => !j.done);

@@ -3,6 +3,8 @@ import type {StoryScene} from '../render/scene.ts';
 import type {StoryPlayer, StoryEpisode} from './story.ts';
 import type {GameManifest} from '../types.ts';
 import {prepareStageTiming} from './stage-timing.ts';
+import {monitorHandles} from './monitor-handles.ts';
+import {monitorRoute,type MonitorRouteEntry} from './monitor-route.ts';
 
 type Display = Parameters<StoryScene['setMonitorDisplay']>[0];
 type Patch = {
@@ -10,7 +12,7 @@ type Patch = {
   texts: StoryEpisode['texts'];
   clips: Record<string, NonNullable<GameManifest['actors'][string]['authoredClips']>>;
 };
-type Seek = {event:number;time:number;patch?:Patch;revision?:number};
+type Seek = {event:number;time:number;route?:MonitorRouteEntry[];patch?:Patch;revision?:number};
 interface MonitorOptions {
   app:Application;scene:StoryScene;player:StoryPlayer;manifest:GameManifest;
   setManual:(manual:boolean)=>void;closePopup:()=>void;
@@ -23,10 +25,14 @@ export function monitorParent(params:URLSearchParams):string|undefined {
 
 export function installStageMonitor(origin:string, {app,scene,player,manifest,setManual,closePopup}:MonitorOptions) {
   let wanted:Seek|undefined, working=false, play=false, lastReport=0;
-  let planning:AbortController|undefined,prepared=false;
+  let planning:AbortController|undefined,prepared=false,readerAuto=true;
+  let planRevision=-1,lastSettings='',lastTexts=player.episode.texts;
+  let lastSeekRoute='';
+  const settingsKey=()=>[player.timingSettings.speed,player.timingSettings.autoDelay,scene.monitorVoiceLanguage].join('/');
   const durations=new Map<string,number>();
   let display:Display={actors:'all',slots:Array(7).fill(true),effects:true,text:true};
   const post=(message:object)=>window.parent.postMessage({channel:'story-stage',...message},origin);
+  const handles=monitorHandles(app,scene,player,(token,values)=>post({type:'transform',token,values}));
   const report=(force=false)=>{
     const now=performance.now();
     if(!force&&now-lastReport<32)return;
@@ -37,6 +43,7 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
 
   function prepare(revision:number){
     planning?.abort();
+    planRevision=revision;lastSettings=settingsKey();lastTexts=player.episode.texts;
     const task=new AbortController();planning=task;prepared=false;
     void prepareStageTiming({...player.episode},player.timingSettings,{
       ...scene.timingResources,manifest,voiceURL:key=>scene.audio.resolveVoiceUrl(key),cache:durations,signal:task.signal,
@@ -50,9 +57,10 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
   }
   function transport(){
     const advancing=play&&!working;
+    handles.enable(!play&&!working);
     setManual(!advancing);
     scene.setMonitorPaused(!advancing);
-    player.setAuto(advancing);
+    player.setAuto(advancing&&readerAuto);
     if(advancing){scene.audio.resume();scene.audio.unlock();}
     else scene.audio.pause();
   }
@@ -67,23 +75,21 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
     working=true;transport();
     try{
       while(wanted){
-        let request=wanted;wanted=undefined;
+        const request=wanted;wanted=undefined;
         if(request.patch){
           patch(request.patch);
           if(request.revision!==undefined)prepare(request.revision);
         }
         if(!Object.hasOwn(player.episode.events,String(request.event)))continue;
-        const reset=request.patch||player.snapshot().event?.Uid!==request.event||request.time<scene.eventTime-1e-5;
-        let musicBase=reset?0:scene.audio.monitorMusicTime-scene.eventTime;
+        const route=monitorRoute(player.episode,request.event,request.route,scene.monitorVoiceLanguage);
+        const routeKey=route?JSON.stringify(request.route):'';
+        const reset=request.patch||routeKey!==lastSeekRoute||player.snapshot().event?.Uid!==request.event||request.time<scene.eventTime-1e-5;
+        const musicBase=route?.musicBase??(reset?0:scene.audio.monitorMusicTime-scene.eventTime);
+        lastSeekRoute=routeKey;
         if(reset){
-          closePopup();scene.prepareMonitorSeek();player.seek(request.event);
+          closePopup();scene.prepareMonitorSeek(route);player.seek(request.event);
           await scene.whenReady();
-          if(wanted){
-            const latest:Seek=wanted;
-            if(latest.event===request.event&&!latest.patch){request=latest;wanted=undefined;}
-            else continue;
-          }
-          musicBase=0;
+          if(wanted)continue;
         }
         let remaining=request.time-scene.eventTime;
         let steps=0;
@@ -110,7 +116,15 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
   window.addEventListener('message',event=>{
     if(event.origin!==origin||event.source!==window.parent||event.data?.channel!=='story-stage')return;
     const command=event.data;
-    if(command.type==='display'){
+    if(command.type==='edit-handles'){
+      const value=command.selection;
+      if(value===null||value&&['actors','camera'].includes(value.group)&&Number.isSafeInteger(value.event)&&
+        Number.isInteger(value.index)&&value.index>=0&&value.index<(value.group==='camera'?5:7)&&value.values&&Number.isSafeInteger(value.token))
+        handles.set(value);
+    }else if(command.type==='reader-auto'){
+      readerAuto=command.value===true;
+      if(play&&!working)player.setAuto(readerAuto);
+    }else if(command.type==='display'){
       const value=command.display as Display;
       if(!value||!['all','partial','numbers'].includes(value.actors)||!Array.isArray(value.slots))return;
       display={actors:value.actors,slots:value.slots.slice(0,7).map(Boolean),effects:Boolean(value.effects),text:Boolean(value.text)};
@@ -121,11 +135,15 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
       play=prepared&&command.play===true;transport();report(true);
     }else if(command.type==='seek'&&Number.isSafeInteger(command.event)&&Number.isFinite(command.time)){
       play=false;
-      wanted={event:command.event,time:Math.max(0,command.time),patch:command.patch??wanted?.patch,revision:command.revision??wanted?.revision};
+      wanted={event:command.event,time:Math.max(0,command.time),route:command.route,patch:command.patch??wanted?.patch,revision:command.revision??wanted?.revision};
       void seek();
     }
   });
   app.ticker.add(()=>{
+    if(planRevision>=0&&(lastSettings!==settingsKey()||lastTexts!==player.episode.texts)){
+      play=false;transport();report(true);post({type:'timing-pending',revision:planRevision});prepare(planRevision);
+    }
+    handles.draw();
     if(play&&!working){
       if(player.snapshot().phase==='ended'){play=false;transport();report(true);}
       else report();
