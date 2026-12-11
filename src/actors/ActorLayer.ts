@@ -29,6 +29,7 @@ import {nativeStorySkin} from '../engine/actor-variants.ts';
 import {nativeStoryAnimation,nativeBattleStanding} from './native-animation.ts';
 import type {NativeBlendRow} from './native-blending.ts';
 import { withStoryClips, type StorySpineClip } from './story-clip.ts';
+import { nativeEmptySlot } from './native-empty-slot.ts';
 
 export interface ActorAsset {
   id: string;
@@ -481,6 +482,7 @@ export class ActorLayer extends Container {
             });
         } catch (error) {
           if (loaded) this.failedAssets.add(assetKey(pose.asset));
+          if (loaded && nativeEmptySlot(pose.asset.id, error)) return;
           if (this.gate.isCurrent(revision))
             this.report({
               kind: "load-failed",

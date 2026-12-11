@@ -11,6 +11,7 @@ import {storyDirectoryEpisodes} from '../src/test-site/model.ts';
 import {MoveTimeline} from '../src/render/moves.ts';
 import {resolveFrameActor} from '../src/engine/actor-variants.ts';
 import {nativeStoryAnimation,nativeBattleStanding} from '../src/actors/native-animation.ts';
+import {nativeEmptySlot} from '../src/actors/native-empty-slot.ts';
 import {validateParticleDefinition,sampleFilterParticles} from '../src/render/filters.ts';
 const {values}=parseArgs({options:{pack:{type:'string'},url:{type:'string'},channel:{type:'string',default:'chrome'}}});
 if(!values.pack||!values.url)throw Error('Required: --pack <private-pack> --url <site-base-url>');
@@ -65,7 +66,7 @@ try{
    // Native CN 1.7.0 SkeletonDataAsset.GetSkeletonData(quiet=true) (0xd71ffb4) catches broken
    // Spine atlas/skeleton mismatches (e.g. shipped draft EisiaFridge.skel referencing missing
    // region BOdy) and returns null; ActorLayer silently skips the slot without crashing the story.
-   if(decoded?.error&&/Region not found in atlas:/i.test(decoded.error)){
+   if(nativeEmptySlot(req.asset,decoded?.error)){
     brokenAssets.add(req.asset);
     warnings.push({uid:entry.uid,kind:'broken-spine-skipped',asset:req.asset,reason:decoded.error});
    }else errors.push('Spine decode: '+req.asset+': '+decoded?.error);
