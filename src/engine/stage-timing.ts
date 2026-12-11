@@ -9,7 +9,7 @@ import {resolveScriptReaction} from './script-reactions.ts';
 import {specialEventKind} from './special-events.ts';
 import {StoryPlayer,type StoryEpisode} from './story.ts';
 
-export type StageDuration={seconds:number;wait?:'choice'|'loop'|'interaction'|'media';readerWait?:boolean;manualSeconds?:number;missing?:string[];cueSeconds:Record<string,number>};
+export type StageDuration={seconds:number;wait?:'choice'|'loop'|'interaction'|'media';readerWait?:boolean;manualSeconds?:number;movieStart?:number;missing?:string[];cueSeconds:Record<string,number>};
 
 function readDuration(url:string,video:boolean,signal:AbortSignal):Promise<number|undefined>{
   return new Promise(resolve=>{
@@ -128,7 +128,7 @@ export async function prepareStageTiming(episode:StoryEpisode,settings:StoryPlay
     }
     if(snapshot.phase==='choice')wait??='choice';
     if(tick===limit&&snapshot.epoch===epoch&&snapshot.phase!=='choice')wait??='interaction';
-    phases[id]={seconds:Math.max(dt,tick*dt),cueSeconds,...(readerWait?{readerWait,manualSeconds}:{}),...(wait?{wait}:{}),
+    phases[id]={seconds:Math.max(dt,tick*dt),cueSeconds,...(movie?{movieStart:transition/2}:{}),...(readerWait?{readerWait,manualSeconds}:{}),...(wait?{wait}:{}),
       ...(missing.length?{missing:[...new Set(missing)]}:{})};
   }
   return {phases,voices};

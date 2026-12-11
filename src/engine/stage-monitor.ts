@@ -49,7 +49,7 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
       ...scene.timingResources,manifest,voiceURL:key=>scene.audio.resolveVoiceUrl(key),cache:durations,signal:task.signal,
     }).then(({phases,voices})=>{
       if(task.signal.aborted)return;
-      scene.setMonitorVoiceDurations(voices);prepared=true;
+      scene.setMonitorTiming(voices,phases);prepared=true;
       post({type:'timing',revision,phases});
     },error=>{
       if(!task.signal.aborted)post({type:'timing-error',revision,message:error instanceof Error?error.message:String(error)});
@@ -65,8 +65,7 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
     else scene.audio.pause();
   }
   function patch(data:Patch){
-    player.episode.events=data.episode.events;
-    player.episode.characters=data.episode.characters;
+    player.replaceRows(data.episode);
     player.setTexts(data.texts);
     for(const [id,actor] of Object.entries(manifest.actors))actor.authoredClips=data.clips[id];
   }
@@ -87,7 +86,7 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
         const musicBase=route?.musicBase??(reset?0:scene.audio.monitorMusicTime-scene.eventTime);
         lastSeekRoute=routeKey;
         if(reset){
-          closePopup();scene.prepareMonitorSeek(route);player.seek(request.event);
+          closePopup();scene.prepareMonitorSeek(route);player.seek(request.event,route?.prior.at(-1)?.event.Uid);
           await scene.whenReady();
           if(wanted)continue;
         }
@@ -105,7 +104,7 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
         }
         if(wanted)continue;
         scene.audio.seekMonitor(request.time,musicBase+request.time);
-        scene.movie.seekMonitor(request.time);
+        scene.seekMonitorMovie(request.event,request.time);
         scene.setMonitorDisplay(display);
         app.render();report(true);
       }

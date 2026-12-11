@@ -15,6 +15,8 @@ import {LoadingScreen,type LoadingScreenData} from './ui/loading-screen.ts';
 import {resolveHistoryRows} from './engine/history-portraits.ts';
 import {startupEvent,episodeLocation} from './engine/startup-location.ts';
 import {installStageMonitor,monitorParent} from './engine/stage-monitor.ts';
+import {monitorRoute,type MonitorRouteEntry} from './engine/monitor-route.ts';
+import {prepareStageTiming} from './engine/stage-timing.ts';
 import {replayChapter,type ReplayCatalog as Catalog} from './engine/replay-catalog.ts';
 import {StoryScene} from './render/scene.ts';
 import {canvasViewport} from './render/scene-layout.ts';
@@ -267,9 +269,23 @@ async function loadEpisode(uid:number){
     popups=new StoryPopupLayer({data:popupData,manifest,sourceLayout:layout,width:viewport.width,height:viewport.height,onAction:popupAction,onSound:playUISound,popupAnimations,branchController,chrome:popupChrome,particles:popupParticles,screenHeight:app.renderer.height});
     await scene.load();scene.root.addChild(popups);applyAudioVolumes();
     const eventUid=initialEvent?startupEvent(params,player.episode.events):undefined;
+    let startRoute:ReturnType<typeof monitorRoute>;
+    if(eventUid!==undefined&&params.get('editorRoute')==='1'){
+      let path=await fetchJSON<MonitorRouteEntry[]>('/data/editor-start-route.json');
+      const timing=params.get('editorTiming');
+      if(path.length>1&&(timing==='manual'||timing==='auto')){
+        const {phases}=await prepareStageTiming(player.episode,player.timingSettings,{
+          ...scene.timingResources,manifest,voiceURL:key=>scene.audio.resolveVoiceUrl(key),cache:new Map(),signal:new AbortController().signal});
+        path=path.map(step=>({id:step.id,seconds:(timing==='manual'?phases[step.id]?.manualSeconds:undefined)??phases[step.id]?.seconds??0}));
+      }
+      startRoute=monitorRoute(player.episode,eventUid,path,languages.value.voice);
+    }
     initialEvent=false;
-    if(eventUid!==undefined)player.seek(eventUid);
-    await scene.whenReady();loadingScreen.update(.98,'scene');await loadingScreen.finish();
+    if(startRoute)scene.prepareMonitorSeek(startRoute);
+    if(eventUid!==undefined)player.seek(eventUid,startRoute?.prior.at(-1)?.event.Uid);
+    await scene.whenReady();
+    if(startRoute)scene.audio.seekMonitor(0,startRoute.musicBase);
+    loadingScreen.update(.98,'scene');await loadingScreen.finish();
     scene.setBlocked(false);if(!stageOrigin)scene.audio.resume();
     status.hidden=true;
     history.replaceState(null,'',episodeLocation(new URL(location.href),uid,eventUid));

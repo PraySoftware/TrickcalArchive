@@ -224,6 +224,14 @@ export class ActorLayer extends Container {
     actor.playback.setStory(name, loop);
     return true;
   }
+  restoreMonitorPhase(slot:number,elapsed:(names:string[],animation:string,asset:ActorAsset)=>number):void{
+    const actor=this.actors.get(slot),current=actor?.spine.state.getCurrent(0)?.animation;
+    if(!actor||!current)return;
+    const seconds=elapsed(actor.spine.skeleton.data.animations.map(a=>a.name),current.name,actor.pose.asset);
+    if(seconds<=0)return;
+    actor.suppressEvents=true;
+    try{advancePose(actor.spine,seconds);}finally{actor.suppressEvents=false;}
+  }
   getDiagnostics(): unknown[] {
     return structuredClone([
       ...this.diagnostics,

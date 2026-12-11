@@ -29,12 +29,14 @@ import {formatInfoText} from '../engine/info-text.ts';
 import {sourceSpineSkin,type CostumeSettings} from '../engine/costumes.ts';
 import {resolveFrameActor,actorVariantKey} from '../engine/actor-variants.ts';
 import {sharedCGAnimation} from './shared-cg.ts';
+import type {StageDuration} from '../engine/stage-timing.ts';
 import {ScriptReactionDirector} from '../engine/script-reactions.ts';
 import {CompositeFade} from './composite-fade.ts';
 import {DialogueMovie} from './movie.ts';
 import {SpecialEventDispatcher,resolveSpecialBGM,type SpecialEventPorts} from '../engine/special-events.ts';
 import {preparedAudioURL} from '../engine/prepared-media.ts';
 import {dialogueVoiceKey} from '../engine/dialogue-voice.ts';
+import {frameMoves,monitorActorTime} from '../engine/monitor-actor.ts';
 import {assetURL} from '../engine/asset-mount.ts';
 
 const ROOT='WindowDialogue';
@@ -122,6 +124,7 @@ export class StoryScene {
   private monitorPaused=false;
   private monitorChoiceTime?:number;
   private monitorVoiceDurations:Record<string,number>={};
+  private monitorPhases:Record<string,StageDuration>={};
   constructor(private options:SceneOptions){
     this.aside=Boolean(options.costumes?.enabled);
     this.progressEnd=progressEndUid(options.player.episode.events);
@@ -145,8 +148,8 @@ export class StoryScene {
     this.transitions=new TransitionLayer({data:options.transitionData,manifest:options.manifest,width:this.width,height:this.height});
     this.specialEvents=new SpecialEventDispatcher(options.specialEventPorts??{profile:{getName:()=>options.playerName,requestName:async()=>{throw Error('Name entry requires an embedding profile port');}}});
     this.movieView.anchor.set(.5);this.movieView.visible=false;
-    this.movie=new DialogueMovie({transition:(type,signal)=>this.playMovieTransition(type,signal),onVideo:video=>{
-      const old=this.movieView.texture;this.movieView.texture=video?Texture.from(video as HTMLVideoElement):Texture.EMPTY;
+    this.movie=new DialogueMovie({transition:(type,signal,elapsed)=>this.playMovieTransition(type,signal,elapsed),onVideo:video=>{
+      const old=this.movieView.texture;this.movieView.texture=video?Texture.from(video as HTMLVideoElement,{resourceOptions:{autoPlay:false}}):Texture.EMPTY;
       if(old!==Texture.EMPTY)old.destroy(true);this.movieView.visible=Boolean(video);this.resize();
     },onComplete:()=>this.refreshControls(),onError:error=>{this.diagnostics.push(String(error));options.onAction('error',error);}});
     this.moves=new MoveTimeline({table:options.moveTable,coordinateSpace:'unity',actors:{getActorView:slot=>{
@@ -307,10 +310,11 @@ export class StoryScene {
     const s=Math.max(this.width/image.texture.width,this.height/image.texture.height);
     image.scale.set(s);
   }
-  private async playMovieTransition(type:3|4,signal:AbortSignal):Promise<void>{
+  private async playMovieTransition(type:3|4,signal:AbortSignal,elapsed=0):Promise<void>{
     this.movieTransition?.finish();
     await this.transitions.enter({Transition:type});
     if(signal.aborted||this.dead)return;
+    if(elapsed>0)this.transitions.tick(elapsed);
     await new Promise<void>(resolve=>{
       const current={finish:()=>{signal.removeEventListener('abort',current.finish);if(this.movieTransition===current)this.movieTransition=undefined;resolve();}};
       this.movieTransition=current;signal.addEventListener('abort',current.finish,{once:true});
@@ -425,7 +429,14 @@ export class StoryScene {
     await Promise.all(tasks);
     if(this.dead||version!==this.version)return;
     const f=s.characters;
-    if(f)for(let slot=0;slot<7;slot++)this.moves.start(slot,Array.from({length:5},(_,channel)=>{const index=slot*5+channel;return {key:strings(f.Moves)[index]??null,delay:nums(f.MoveDelays)[index]||0,duration:nums(f.MoveTimes)[index]||0,loop:bools(f.MoveRepeats)[index]||false,flip:bools(f.MoveFlips)[index]||false};}));
+    if(f)for(let slot=0;slot<7;slot++){
+      if(route?.prior.length)this.actors.restoreMonitorPhase(slot,(names,current,asset)=>
+        monitorActorTime(route.prior,this.options.player.episode.characters,slot,names,current,frame=>{
+          const source=this.options.costumes?.selected(frame.Characters[slot])?.actor??resolveFrameActor(this.options.manifest,frame,slot);
+          return source?.id===asset.id&&source.skeletonUrl===asset.skeletonUrl&&source.atlasUrl===asset.atlasUrl;
+        },this.options.moveTable));
+      this.moves.start(slot,frameMoves(f,slot));
+    }
     this.ready=true;
   }
   private async applyActors(s:StorySnapshot){
@@ -665,7 +676,15 @@ export class StoryScene {
   private tickBubble(){const motion=this.bubbleMotion;if(!motion)return;const p=bubbleOffset(motion.kind,this.elapsed,motion.seed);motion.node.position.set(motion.x+p.x,motion.y+p.y);motion.node.alpha=this.last?.presentation?1:p.alpha;}
   tick(dt:number,holdNavigation=false){
     if(!this.ready)return;
-    this.tickCamera(dt);this.interactionAudio.tick();this.actors.tick(dt);this.interactionEffects.tick(dt);this.costumeEffects.tick(dt);this.audio.tick(dt);this.scriptReactions.tick(dt);this.movie.tick(dt);
+    const movieStart=this.monitorPhases[String(this.last?.event?.Uid)]?.movieStart;
+    let mediaTime:number|undefined;
+    if(!holdNavigation&&movieStart!==undefined&&!this.monitorPaused){
+      if(this.movie.phase==='playing'&&this.movie.video){
+        mediaTime=this.movie.video.currentTime;
+        dt=Math.max(0,movieStart+mediaTime-this.elapsed);
+      }else if(this.movie.phase==='loading')dt=0;
+    }
+    this.tickCamera(dt);this.interactionAudio.tick();this.actors.tick(dt);this.interactionEffects.tick(dt);this.costumeEffects.tick(dt);this.audio.tick(dt);this.scriptReactions.tick(dt);this.movie.tick(dt,mediaTime);
     this.tickBubble();
     this.moves.tick(dt);
     this.effects.tick(dt);
@@ -689,13 +708,18 @@ export class StoryScene {
   }
   get timingResources(){return {moveTable:this.options.moveTable,transitions:this.options.transitionData};}
   get monitorVoiceLanguage(){return this.audioLanguage;}
-  setMonitorVoiceDurations(durations:Record<string,number>){
+  setMonitorTiming(durations:Record<string,number>,phases:Record<string,StageDuration>){
+    this.monitorPhases=phases;
     this.monitorVoiceDurations=durations;
     const event=this.last?.event,seconds=event&&durations[String(event.Uid)];
     if(typeof seconds==='number'&&seconds>0)this.options.player.setVoiceDuration(seconds,this.epoch);
   }
   prepareMonitorSeek(route?:ReturnType<typeof monitorRoute>){this.pendingMonitorRoute=route;this.actors.clear();this.moves.clear();this.clearRetiredNarration();}
   setMonitorPaused(value:boolean){this.monitorPaused=value;this.movie.setPaused(value||Boolean(this.last?.paused));}
+  seekMonitorMovie(event:number,time:number){
+    const phase=this.monitorPhases[event];
+    if(phase?.movieStart!==undefined)this.movie.seekMonitor(time-phase.movieStart,phase.cueSeconds['cg/0']);
+  }
   private updateBloom(){
     if(this.bloomState?.intensity&&this.monitor?.effects!==false){
       this.bloom??=new DialogueBloomFilter();this.bloom.configure(this.bloomState);

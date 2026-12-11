@@ -44,6 +44,7 @@ export interface MoveColor {
   a: number;
 }
 export interface MoveOptions {
+  onAnimationStart?: (slot:number,name:string,startSeconds:number)=>void;
   table: Record<string, readonly MoveRow[]>;
   actors: MoveActors;
   onEvent?: (event: { slot: number; key: string; event: string }) => void;
@@ -331,7 +332,7 @@ export class MoveTimeline {
           );
           if (applied === false) {
             this.report("missing-move-animation", { slot, key: r.Key, animation: name });
-          }
+          }else this.options.onAnimationStart?.(slot,name,job.start);
         } catch (error) {
           this.report("missing-move-animation", {
             slot,

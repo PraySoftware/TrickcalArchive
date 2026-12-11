@@ -105,6 +105,10 @@ export class StoryPlayer {
   private retiringPresentations:RetiringPresentation[]=[];
   readonly mind:MindController<DialogueEvent>;
   constructor(episode:StoryEpisode){this.episode=episode;this.mind=new MindController(episode.events);}
+  replaceRows(rows:Pick<StoryEpisode,'events'|'characters'>){
+    this.episode.events=rows.events;this.episode.characters=rows.characters;
+    this.mind.replaceEvents(rows.events);
+  }
   subscribe(listener:(s:StorySnapshot)=>void):()=>void {this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private emit(){const snapshot=this.snapshot();for(const listener of this.listeners)listener(snapshot);}
   snapshot():StorySnapshot {
@@ -118,13 +122,13 @@ export class StoryPlayer {
       ...(latestRetiring?{retiringPresentation:{...latestRetiring},retiringPresentations:this.retiringPresentations.map(r=>({...r}))}:{})};
   }
   start(){this.history=[];this.recorded.clear();this.enter(Math.min(...Object.keys(this.episode.events).map(Number)),true);}
-  private enter(uid:number,discontinuous=false){
+  private enter(uid:number,discontinuous=false,previous?:DialogueEvent){
     this.discontinuous=discontinuous;
     this.presentation=undefined;
     if(discontinuous)this.retiringPresentations=[];
     this.epoch++;this.voiceReplayVersion++;this.automatic.clear();this.elapsed=0;this.revealed=0;this.visualComplete=false;this.effectsComplete=true;this.voiceDuration=0;
     this.event=this.episode.events[String(uid)]??null;
-    this.mind.setCurrent(this.event,{reset:discontinuous});
+    this.mind.setCurrent(this.event,{reset:discontinuous,previous});
     if(!this.event){this.phase='ended';this.text='';this.plain='';this.letters=[];this.emit();return;}
     const key=this.event.TextIndex;
     this.text=key?(this.episode.texts[key]??`[缺少文本：${key}]`):'';
@@ -139,9 +143,9 @@ export class StoryPlayer {
     this.emit();
   }
   isCurrent(epoch:number){return epoch===this.epoch&&this.phase!=='ended';}
-  seek(uid:number){
+  seek(uid:number,from?:number){
     if(!this.episode.events[String(uid)])throw new Error(`事件 ${uid} 不存在`);
-    this.history=[];this.recorded.clear();this.enter(uid,true);
+    this.history=[];this.recorded.clear();this.enter(uid,true,from===undefined?undefined:this.episode.events[String(from)]);
   }
   rewind(uid?:number){
     const index=this.history.findLastIndex(h=>(uid===undefined?h.uid!==this.event?.Uid:h.uid===uid)&&canSeekHistory(this.episode.events[String(h.uid)]));

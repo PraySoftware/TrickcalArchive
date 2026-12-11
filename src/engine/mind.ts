@@ -33,8 +33,13 @@ export class MindController<T extends MindEvent> {
   private previous:T|null=null;
   private diagnostics:MindDiagnostic[]=[];
   constructor(events:Record<string,T>){this.events=events;}
-  setCurrent(event:T|null,options:{reset?:boolean}={}){
-    this.previous=options.reset?null:this.current;this.current=event;
+  replaceEvents(events:Record<string,T>){
+    this.events=events;
+    this.current=this.current?events[this.current.Uid]??null:null;
+    this.previous=this.previous?events[this.previous.Uid]??null:null;
+  }
+  setCurrent(event:T|null,options:{reset?:boolean;previous?:T}={}){
+    this.previous=options.reset?(options.previous??null):this.current;this.current=event;
   }
   private findOwner():T|null{
     const current=this.current;if(!current||!isHiddenEvent(current))return null;
