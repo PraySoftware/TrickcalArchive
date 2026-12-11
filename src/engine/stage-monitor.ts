@@ -12,7 +12,9 @@ type Patch = {
   texts: StoryEpisode['texts'];
   clips: Record<string, NonNullable<GameManifest['actors'][string]['authoredClips']>>;
 };
-type Seek = {event:number;time:number;route?:MonitorRouteEntry[];patch?:Patch;revision?:number};
+type RunPatch = Pick<Patch,'episode'|'clips'>;
+// A run patch temporarily replaces the rows and bindings. Null restores their original references.
+type Seek = {event:number;time:number;route?:MonitorRouteEntry[];patch?:Patch;revision?:number;runPreview?:RunPatch|null};
 interface MonitorOptions {
   app:Application;scene:StoryScene;player:StoryPlayer;manifest:GameManifest;
   setManual:(manual:boolean)=>void;closePopup:()=>void;
@@ -28,6 +30,7 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
   let planning:AbortController|undefined,prepared=false,readerAuto=true;
   let planRevision=-1,lastSettings='',lastTexts=player.episode.texts;
   let lastSeekRoute='';
+  let committedRun:RunPatch|undefined, reportingPreview=false;
   const settingsKey=()=>[player.timingSettings.speed,player.timingSettings.autoDelay,scene.monitorVoiceLanguage].join('/');
   const durations=new Map<string,number>();
   let display:Display={actors:'all',slots:Array(7).fill(true),effects:true,text:true};
@@ -38,7 +41,7 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
     if(!force&&now-lastReport<32)return;
     lastReport=now;
     const snapshot=player.snapshot();
-    post({type:'state',event:snapshot.event?.Uid??null,time:scene.eventTime,phase:snapshot.phase,playing:play,display});
+    post({type:'state',event:snapshot.event?.Uid??null,time:scene.eventTime,phase:snapshot.phase,playing:play,display,runPreview:reportingPreview});
   };
 
   function prepare(revision:number){
@@ -57,17 +60,22 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
   }
   function transport(){
     const advancing=play&&!working;
-    handles.enable(!play&&!working);
+    handles.enable(!play&&!working&&!committedRun);
     setManual(!advancing);
     scene.setMonitorPaused(!advancing);
     player.setAuto(advancing&&readerAuto);
     if(advancing){scene.audio.resume();scene.audio.unlock();}
     else scene.audio.pause();
   }
-  function patch(data:Patch){
+  function patchRows(data:RunPatch){
     player.replaceRows(data.episode);
-    player.setTexts(data.texts);
     for(const [id,actor] of Object.entries(manifest.actors))actor.authoredClips=data.clips[id];
+  }
+  function currentRows():RunPatch {
+    const {events,characters}=player.episode;
+    const clips:RunPatch['clips']={};
+    for(const [id,actor] of Object.entries(manifest.actors))if(actor.authoredClips)clips[id]=actor.authoredClips;
+    return {episode:{events,characters},clips};
   }
   async function seek(){
     if(working)return;
@@ -76,13 +84,23 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
       while(wanted){
         const request=wanted;wanted=undefined;
         if(request.patch){
-          patch(request.patch);
+          committedRun=undefined;
+          patchRows(request.patch);
+          player.setTexts(request.patch.texts);
           if(request.revision!==undefined)prepare(request.revision);
+        }
+        if(request.runPreview){
+          committedRun??=currentRows();
+          patchRows(request.runPreview);
+          reportingPreview=true;
+        }else if(request.runPreview===null&&committedRun){
+          patchRows(committedRun);
+          committedRun=undefined;
         }
         if(!Object.hasOwn(player.episode.events,String(request.event)))continue;
         const route=monitorRoute(player.episode,request.event,request.route,scene.monitorVoiceLanguage);
         const routeKey=route?JSON.stringify(request.route):'';
-        const reset=request.patch||routeKey!==lastSeekRoute||player.snapshot().event?.Uid!==request.event||request.time<scene.eventTime-1e-5;
+        const reset=request.patch||request.runPreview!==undefined||routeKey!==lastSeekRoute||player.snapshot().event?.Uid!==request.event||request.time<scene.eventTime-1e-5;
         const musicBase=route?.musicBase??(reset?0:scene.audio.monitorMusicTime-scene.eventTime);
         lastSeekRoute=routeKey;
         if(reset){
@@ -106,6 +124,7 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
         scene.audio.seekMonitor(request.time,musicBase+request.time);
         scene.seekMonitorMovie(request.event,request.time);
         scene.setMonitorDisplay(display);
+        reportingPreview=Boolean(committedRun);
         app.render();report(true);
       }
     }catch(error){post({type:'error',message:error instanceof Error?error.message:String(error)});}
@@ -134,7 +153,8 @@ export function installStageMonitor(origin:string, {app,scene,player,manifest,se
       play=prepared&&command.play===true;transport();report(true);
     }else if(command.type==='seek'&&Number.isSafeInteger(command.event)&&Number.isFinite(command.time)){
       play=false;
-      wanted={event:command.event,time:Math.max(0,command.time),route:command.route,patch:command.patch??wanted?.patch,revision:command.revision??wanted?.revision};
+      const runPreview=command.patch?undefined:Object.hasOwn(command,'runPreview')?command.runPreview:wanted?.runPreview;
+      wanted={event:command.event,time:Math.max(0,command.time),route:command.route,patch:command.patch??wanted?.patch,revision:command.revision??wanted?.revision,runPreview};
       void seek();
     }
   });
