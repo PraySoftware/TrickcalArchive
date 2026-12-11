@@ -128,6 +128,7 @@ export class CameraTimeline {
     this.sampleForward(local);
   }
 
+  get timing(){return {seconds:this.duration,loops:this.loop};}
   isRunning():boolean { return this.loop || this.elapsed<this.duration; }
 
   getDiagnostics():string[] { return [...this.diagnostics]; }

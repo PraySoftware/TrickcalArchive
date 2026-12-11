@@ -65,13 +65,17 @@ export function eventPath(episode:StoryEpisode,target:number):DialogueEvent[]{
 }
 export function inheritedState(episode:StoryEpisode,uid:number):DialogueEvent{
   const target=episode.events[String(uid)];if(!target)throw Error(`事件 ${uid} 不存在`);
-  const background:(string|null)[]=['Black_black_black',null];let bgm='';
-  for(const event of eventPath(episode,uid)){
-    const bg=Array.isArray(event.BG)?event.BG:[];
-    bg.forEach((value,index)=>{if(typeof value==='string'&&value)background[index]=value;});
-    if(typeof event.BGM==='string'&&event.BGM)bgm=event.BGM;
+  let state:DialogueEvent|undefined;
+  for(const event of eventPath(episode,uid))state=inheritPresentation(event,state);
+  return state??inheritPresentation(target);
+}
+
+export function inheritPresentation(event:DialogueEvent,previous?:DialogueEvent):DialogueEvent{
+  const background=[...(previous?.BG??['Black_black_black',null])];
+  for(const [index,value] of (Array.isArray(event.BG)?event.BG:[]).entries()){
+    if(typeof value==='string'&&value)background[index]=value;
   }
-  return {...target,BG:background,BGM:bgm};
+  return {...event,BG:background,BGM:event.BGM||previous?.BGM||''};
 }
 
 export class StoryPlayer {
@@ -160,6 +164,7 @@ export class StoryPlayer {
     this.emit();
   }
   setAutoDelay(seconds:number){if(Number.isFinite(seconds)&&seconds>=0)this.autoDelay=seconds;}
+  get timingSettings(){return {speed:this.speed,autoDelay:this.autoDelay};}
   setVoiceDuration(seconds:number,epoch:number){if(this.isCurrent(epoch)&&Number.isFinite(seconds))this.voiceDuration=Math.max(0,seconds);}
   /** An explicit language replay starts a fresh wait, including metadata latency. */
   waitForVoiceReplay(epoch:number){
@@ -239,7 +244,7 @@ export class StoryPlayer {
     if(this.phase!=='choice'||!choice)throw new Error('无效的选项槽位');
     this.record();this.retireText();this.enter(choice.target);
   }
-  tick(dt:number){
+  tick(dt:number,holdNavigation=false){
     if(!Number.isFinite(dt)||dt<=0||this.paused)return;
     if(this.retiringPresentations.length){
       const step=Math.min(dt,1);
@@ -249,7 +254,7 @@ export class StoryPlayer {
     }
     if(!this.event||this.phase==='ended'||this.phase==='choice')return;
     dt=Math.min(dt,1);this.elapsed+=dt;
-    if(this.presentation){this.tickPresentation(dt);return;}
+    if(this.presentation){this.tickPresentation(dt,holdNavigation);return;}
     let waitingSeconds=dt;
     if(this.phase==='typing'){
       const before=Math.floor(this.revealed);
@@ -265,7 +270,7 @@ export class StoryPlayer {
     const delay=force===5||empty&&Number(this.event.Transition??0)>0?0:
       Math.max(Number(this.event.AutoDelay??0),title?2.5:empty?.04:this.autoDelay);
     const canArm=this.phase==='waiting'&&this.visualComplete&&this.effectsComplete&&this.elapsed>=this.voiceDuration&&(this.auto||force>0||empty||title);
-    this.advanceAutomatically(dt,waitingSeconds,canArm,delay);
+    if(!holdNavigation)this.advanceAutomatically(dt,waitingSeconds,canArm,delay);
   }
   private advanceAutomatically(dt:number,readySeconds:number,canArm:boolean,delay:number,title=false):boolean {
     const armed=this.automatic.isArmed(this.epoch);
@@ -276,12 +281,12 @@ export class StoryPlayer {
     if(title)this.finishEvent();else this.advance();
     return true;
   }
-  private tickPresentation(dt:number){
+  private tickPresentation(dt:number,holdNavigation=false){
     const presentation=this.presentation!,event=this.event!;
     const step=presentation.tick(dt);
     if(presentation.kind==='title'||presentation.kind==='info'){
       const canArm=presentation.isComplete&&this.visualComplete&&this.effectsComplete&&this.elapsed>=this.voiceDuration;
-      if(this.advanceAutomatically(dt,step.finishedSeconds,canArm,Math.max(0,Number(event.AutoDelay)||0),true))return;
+      if(!holdNavigation&&this.advanceAutomatically(dt,step.finishedSeconds,canArm,Math.max(0,Number(event.AutoDelay)||0),true))return;
       this.emit();return;
     }
     let waitingSeconds=step.bodySeconds;
@@ -295,7 +300,7 @@ export class StoryPlayer {
       const force=Number(event.ForceAuto??0),empty=!this.plain;
       const delay=force===5?0:Math.max(Number(event.AutoDelay)||0,empty?.04:this.autoDelay);
       const canArm=this.visualComplete&&this.effectsComplete&&this.elapsed>=this.voiceDuration&&(this.auto||force>0||empty);
-      if(this.advanceAutomatically(dt,waitingSeconds,canArm,delay))return;
+      if(!holdNavigation&&this.advanceAutomatically(dt,waitingSeconds,canArm,delay))return;
     }
     this.emit();
   }

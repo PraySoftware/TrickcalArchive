@@ -65,8 +65,13 @@ export class InteractionEffects {
   private diagnostics:InteractionEffectDiagnostic[]=[];
   private dead=false;
   private serial=0;
+  private previewVisible=true;
   private options:InteractionEffectsOptions;
   constructor(options:InteractionEffectsOptions){this.options=options;}
+  setPreviewVisible(value:boolean){
+    this.previewVisible=value;
+    for(const instance of this.instances.values())instance.view.renderable=value;
+  }
   private report(d:InteractionEffectDiagnostic){this.diagnostics.push(d);if(this.diagnostics.length>256)this.diagnostics.shift();}
   private current(i:Instance){return !this.dead&&i.alive&&this.instances.get(i.id)===i&&!i.actor.destroyed&&!i.view.destroyed&&this.options.getActorView(i.slot)===i.actor;}
   async play(request:InteractionEffectRequest):Promise<void>{
@@ -76,7 +81,7 @@ export class InteractionEffects {
     if(!url||!actor||actor.destroyed||!anchor||![anchor.x,anchor.y].every(Number.isFinite)){
       this.report({kind:'interaction-effect-unresolved',slot,effectId,bone});return;
     }
-    const view=new Container();view.name=effectId;view.eventMode='none';view.interactiveChildren=false;view.position.set(anchor.x,anchor.y);
+    const view=new Container();view.name=effectId;view.eventMode='none';view.interactiveChildren=false;view.renderable=this.previewVisible;view.position.set(anchor.x,anchor.y);
     const i:Instance={id:++this.serial,slot,effectId,actor,view,alive:true,elapsed:0,duration:Infinity,textures:new Map(),meshes:new Map(),shaders:new Set(),motion:new Map()};this.instances.set(i.id,i);
     try {
       const source=await (this.options.loadDefinition??(url=>Assets.load<InteractionEffectDefinition>(url)))(url);

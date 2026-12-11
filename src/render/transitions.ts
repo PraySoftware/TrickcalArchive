@@ -9,6 +9,29 @@ interface Clip {rootPath:string;name:string;duration:number;data:any;pptrKeys?:s
 type TransitionLayout=UILayout&{animations?:Clip[];animatorController?:Record<string,any>};
 export interface TransitionData {ui:Record<string,UISprite>;layouts:Record<string,TransitionLayout>}
 const names:Record<number,string>={1:'fadeinblack',2:'fadeoutblack',3:'fadeinwhite',4:'fadeoutwhite',5:'circlein',6:'circleout',7:'rightpushin',8:'rightpushout',9:'rightpushblackin',10:'rightpushblackout',11:'placein',12:'placeout',13:'colorbarsin',14:'colorbarsout',15:'slatein',16:'slateout',17:'storyend',18:'storynext'};
+const eyeMotions:Record<number,string>={19:'Open',20:'Close',21:'Open_Idle',22:'Idle_Close'};
+const eyeAsset=(type:number)=>type<=20?'eyeblink_1':'eyeblink_2';
+const transitionLayout=(data:TransitionData,type:number)=>data.layouts['storyproduction_'+names[type]];
+const entryCue=(layout:TransitionLayout)=>sourceTransitionCue(layout.animatorController,layout.animations??[]);
+const transitionSeconds=(event:Record<string,unknown>,source:number)=>
+  Math.max(0,Number(event.TransitionDelay)||0)+(Number(event.TransitionTime)>0?Number(event.TransitionTime):source);
+
+export async function plannedTransitionSeconds(event:Record<string,unknown>,data:TransitionData,actors:Record<string,ActorAsset>){
+  const type=Number(event.Transition)||0;
+  if(eyeMotions[type]){
+    const asset=actors[eyeAsset(type)];
+    if(!asset)return 0;
+    if(Number(event.TransitionTime)>0)return transitionSeconds(event,0);
+    await Assets.load([asset.skeletonUrl,asset.atlasUrl]);
+    const eye=Spine.from(asset.skeletonUrl,asset.atlasUrl,{autoUpdate:false});
+    try{
+      const animation=eye.skeleton.data.findAnimation(eyeMotions[type]);
+      return animation?transitionSeconds(event,animation.duration):0;
+    }finally{eye.destroy({children:true,texture:false,baseTexture:false});}
+  }
+  const layout=transitionLayout(data,type),clip=layout?.animations?.[entryCue(layout)?.entryIndex??0];
+  return clip?transitionSeconds(event,clip.duration):0;
+}
 const attrs=['m_Color.r','m_Color.g','m_Color.b','m_Color.a','m_Alpha','m_AnchoredPosition.x','m_AnchoredPosition.y','m_SizeDelta.x','m_SizeDelta.y','m_IsActive','m_Enabled','IsFinished'];
 const hashes=new Map(attrs.map(name=>[crc32(name),name]));
 type Binding={path:string;property:string;curve:Curve;base:{x:number;y:number;anchoredX:number;anchoredY:number}};
@@ -28,7 +51,7 @@ export class TransitionLayer extends Container {
     for(const eye of this.eyes.values())eye.visible=false;this.activeEye=undefined;this.eyeAdvanced=0;
     const type=Number(event.Transition??0);if(!type)return;
     if(type>=19&&type<=22){
-      const key=type<=20?'eyeblink_1':'eyeblink_2',name=({19:'Open',20:'Close',21:'Open_Idle',22:'Idle_Close'} as Record<number,string>)[type];
+      const key=eyeAsset(type),name=eyeMotions[type];
       const asset=(this.options.manifest.actors as Record<string,ActorAsset>)?.[key];
       if(!asset){this.diagnostics.push(`缺少原始过场骨骼 ${key}`);return;}
       let eye=this.eyes.get(key);
@@ -37,13 +60,13 @@ export class TransitionLayer extends Container {
       eye.state.setAnimation(0,name,false);eye.update(0);eye.position.set(this.options.width/2,this.options.height/2);eye.visible=true;this.activeEye=eye;
       this.sourceDuration=animation.duration;this.duration=Number(event.TransitionTime)>0?Number(event.TransitionTime):animation.duration;this.delay=Math.max(0,Number(event.TransitionDelay)||0);this.running=true;return;
     }
-    const key='storyproduction_'+names[type],layout=this.options.data.layouts[key];
+    const key='storyproduction_'+names[type],layout=transitionLayout(this.options.data,type);
     if(!layout){this.diagnostics.push(`未解析过场 ${type}`);return;}
     let view=this.views.get(key);if(!view){const root=layout.nodes.find(n=>!n.path.includes('/'))?.path;if(!root)return;
       view=await PrefabView.create({...layout,runtimeLayout:true},{...this.options.manifest,ui:{...this.options.manifest.ui,...this.options.data.ui}},root,this.options.width,this.options.height);
       if(this.dead||version!==this.version){view.destroy({children:true});return;}this.views.set(key,view);this.addChild(view);}
     if(version!==this.version)return;view.applySourceStrings();view.resize(this.options.width,this.options.height);this.view=view;view.visible=true;
-    this.layout=layout;this.cue=sourceTransitionCue(layout.animatorController,layout.animations??[]);
+    this.layout=layout;this.cue=entryCue(layout);
     const clip=layout.animations?.[this.cue?.entryIndex??0];if(!clip){this.diagnostics.push(`过场缺少原始曲线 ${key}`);return;}
     this.sourceDuration=clip.duration;this.duration=Number(event.TransitionTime)>0?Number(event.TransitionTime):clip.duration;this.delay=Math.max(0,Number(event.TransitionDelay)||0);this.running=true;
     const textEffects=(layout.components??[]).filter(c=>c.className==='TextMeshProEffect'&&c.data.Type===5);

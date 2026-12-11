@@ -25,6 +25,7 @@ export class DialogueMovie {
  private detach?:()=>void;
  private skipSerial=0;
  private pendingSkip:number|null=null;
+ private monitorTime:number|undefined;
  constructor(options:MovieOptions={}){this.options=options;}
  get phase(){return this.status;}
  get video(){return this.media;}
@@ -48,7 +49,7 @@ export class DialogueMovie {
     if(!this.hasStarted){this.hasStarted=true;this.options.onVideo?.(video);}
     if(this.remaining===null&&Number.isFinite(video.duration)&&video.duration>=0)this.remaining=video.duration;
    };
-   const metadata=()=>{if(this.hasStarted)playing();};
+   const metadata=()=>{if(this.monitorTime!==undefined)this.applyMonitorTime();else if(this.hasStarted)playing();};
    const error=()=>{if(this.revision===revision)this.fail(new Error('Movie media failed: '+request.key));};
    video.addEventListener('playing',playing);video.addEventListener('loadedmetadata',metadata);video.addEventListener('error',error);
    this.detach=()=>{video.removeEventListener('playing',playing);video.removeEventListener('loadedmetadata',metadata);video.removeEventListener('error',error);};
@@ -73,6 +74,14 @@ export class DialogueMovie {
   if(this.pendingSkip!==token)return;this.pendingSkip=null;if(accepted)void this.finish();
  }
  setUIVisible(value:boolean){this.showUI=value;}
+ seekMonitor(time:number){this.monitorTime=Math.max(0,time);this.applyMonitorTime();}
+ private applyMonitorTime(){
+  const video=this.media;
+  if(this.monitorTime===undefined||!video||!Number.isFinite(video.duration)||video.duration<=0)return;
+  const time=Math.min(this.monitorTime,Math.max(0,video.duration-.001));
+  video.currentTime=time;this.remaining=video.duration-time;
+  if(!this.hasStarted){this.hasStarted=true;this.options.onVideo?.(video);}
+ }
  setVolume(value:number){if(!Number.isFinite(value))return;this.volume=Math.max(0,Math.min(1,value));if(this.media)this.media.volume=this.volume;}
  setPaused(value:boolean){
   if(this.paused===value)return;this.paused=value;
@@ -105,7 +114,7 @@ export class DialogueMovie {
   }catch(error){if(this.revision===revision)this.fail(error);}
  }
  clear(){
-  this.revision++;this.controller.abort();this.controller=new AbortController();this.pendingSkip=null;this.remaining=null;this.hasStarted=false;
+  this.revision++;this.controller.abort();this.controller=new AbortController();this.pendingSkip=null;this.remaining=null;this.hasStarted=false;this.monitorTime=undefined;
   this.releaseVideo();this.request=null;this.status='idle';
  }
 }

@@ -475,6 +475,10 @@ export class MoveTimeline {
   getDiagnostics() {
     return structuredClone(this.diagnostics);
   }
+  get timing() {
+    const groups = [...this.timelines.values()].flatMap(t => t.groups);
+    return { seconds: Math.max(0, ...groups.map(group => group.period)), loops: groups.some(group => group.loop) };
+  }
   isRunning(slot?: number): boolean {
     const active = (t: Timeline) =>
       t.groups.some((g) => g.loop) || t.jobs.some((j) => !j.done);

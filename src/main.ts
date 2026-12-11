@@ -14,6 +14,7 @@ import {ActorLayer} from './actors/ActorLayer.ts';
 import {LoadingScreen,type LoadingScreenData} from './ui/loading-screen.ts';
 import {resolveHistoryRows} from './engine/history-portraits.ts';
 import {startupEvent,episodeLocation} from './engine/startup-location.ts';
+import {installStageMonitor,monitorParent} from './engine/stage-monitor.ts';
 import {replayChapter,type ReplayCatalog as Catalog} from './engine/replay-catalog.ts';
 import {StoryScene} from './render/scene.ts';
 import {canvasViewport} from './render/scene-layout.ts';
@@ -36,6 +37,7 @@ import './style.css';
 const host=document.querySelector<HTMLDivElement>('#app')!;
 const status=document.createElement('div');status.className='loading';status.textContent='正在载入剧情资源…';host.append(status);
 const params=new URLSearchParams(location.search);
+const stageOrigin=monitorParent(params);
 const launch=launchOptions(params);
 const fontStyle=document.createElement('style');fontStyle.textContent="@font-face{font-family:'KN Bobohei';src:url('"+assetURL('/media/fonts/KNBobohei-Bold.ttf')+"')}";document.head.append(fontStyle);
 let app:Application,scene:StoryScene,player:StoryPlayer,popups:StoryPopupLayer;
@@ -79,6 +81,7 @@ let popupChrome:PopupChromeFile;
 let popupParticles:PopupParticleDefinition;
 let episodeId=Number(params.get('episode'))||101001001;
 let loading=false,manualClock=params.has('manual'),initialEvent=true,speed=1,changeSpeed=1,automaticChoice=false;
+let stageTransport:ReturnType<typeof installStageMonitor>|undefined;
 const languages=new LanguageSettings((()=>{try{return localStorage.getItem(LANGUAGE_STORAGE_KEY);}catch{return null;}})());
 Object.assign(languages.value,launch.languages);
 const localeCache=new Map<TextLanguage,Promise<Record<string,string>>>();
@@ -215,7 +218,11 @@ function popupAction(name:PopupAction,value?:unknown){
     if(voiceKey){scene.audio.unlock();scene.audio.replayVoice(voiceKey,Number(event?.VoiceVolume??1));}
   }
   else if(name==='seek'){closePopup();scene.controls.setMenuOpen(false);scene.setBlocked(false);const uid=Number(value);if(player.snapshot().history.some(h=>h.uid===uid))player.rewind(uid);else player.seek(uid);}
-  else if(name==='choose'){closePopup(true);player.choose(Number(value));}
+  else if(name==='choose'){
+    const owner=player.snapshot().event?.Uid,slot=Number(value);
+    closePopup(true);player.choose(slot);
+    if(owner!==undefined)stageTransport?.choice(owner,slot);
+  }
   else if(name==='speed'){speed=Number(value);player.setSpeed(speed);}
   else if(name==='changeSpeed'){changeSpeed=Number(value);player.setAutoDelay(changeSpeed);}
   else if(name==='mode'){automaticChoice=Boolean(value);}
@@ -263,7 +270,7 @@ async function loadEpisode(uid:number){
     initialEvent=false;
     if(eventUid!==undefined)player.seek(eventUid);
     await scene.whenReady();loadingScreen.update(.98,'scene');await loadingScreen.finish();
-    scene.setBlocked(false);scene.audio.resume();
+    scene.setBlocked(false);if(!stageOrigin)scene.audio.resume();
     status.hidden=true;
     history.replaceState(null,'',episodeLocation(new URL(location.href),uid,eventUid));
   }finally{loading=false;}
@@ -313,6 +320,7 @@ async function bootData(){
   });
   await loadEpisode(episodeId);
   Object.assign(window,{storyteller:{get player(){return player;},get scene(){return scene;},get app(){return app;},get uiAudio(){return uiAudio;},get popups(){return popups;},loadEpisode,changeLanguage,snapshot:()=>player.snapshot(),diagnostics:()=>({...scene.getDiagnostics(),loading:loadingScreen.snapshot(),preparedFiles:[...preparedFiles],languages:{...languages.value},popups:popups.getDiagnostics(),history:historyDiagnostics,uiAudio:uiAudio.diagnostics,uiSounds:[...uiSounds]}),seek:(uid:number)=>{if(!loading)player.seek(uid);},tick:(seconds:number)=>{manualClock=true;if(!loading){scene.tick(seconds);scene.tickUI(seconds);scene.controls.tick(seconds);popups.tick(seconds);}app.render();},setManual:(value:boolean)=>manualClock=value,catalog}});
+  if(stageOrigin)stageTransport=installStageMonitor(stageOrigin,{app,scene,player,manifest,setManual:value=>{manualClock=value;},closePopup:()=>closePopup(true)});
 }
 function fail(error:unknown){console.error(error);if(loadingScreen){status.hidden=true;loadingScreen.fail(error);}else{status.hidden=false;status.textContent=`载入失败：${error instanceof Error?error.message:String(error)}`;}}
 void boot().catch(fail);

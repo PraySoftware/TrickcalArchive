@@ -1,11 +1,11 @@
-import {Application,Assets,Container,Sprite,Texture,Rectangle,type FederatedPointerEvent} from 'pixi.js';
+import {Application,Assets,Container,Sprite,Texture,Rectangle,Text,type FederatedPointerEvent} from 'pixi.js';
 import {ActorLayer,type ActorPose} from '../actors/ActorLayer.ts';
 import {PrefabView,type UILayout} from '../ui/prefab.ts';
 import {StoryControls} from '../ui/controls.ts';
 import {MindControls,MIND_PATHS} from '../ui/mind-controls.ts';
 import type {MindRevertAnimation} from '../ui/mind-button-motion.ts';
 import {MindEffects,type MindEffectsDefinition} from './mind-effects.ts';
-import {StoryPlayer,eventPath,inheritedState,type StorySnapshot,type DialogueEvent} from '../engine/story.ts';
+import {StoryPlayer,eventPath,inheritedState,inheritPresentation,type StorySnapshot,type DialogueEvent} from '../engine/story.ts';
 import {AudioDirector} from '../engine/audio.ts';
 import {characterTransform,rgbaToHex,scenarioTextColor,type CameraState} from './model.ts';
 import {CameraTimeline} from './camera.ts';
@@ -100,6 +100,7 @@ export class StoryScene {
   private controlsSuppressed=false;
   private dead=false;
   private backgroundKey='';
+  private presentationEvent?:DialogueEvent;
   private cgKey='';
   private previousUid=0;
   private moveProxies=new WeakMap<Container,MoveTarget>();
@@ -110,6 +111,11 @@ export class StoryScene {
   private pendingEntry:Promise<void>=Promise.resolve();
   private bubbleMotion?:{node:Container;x:number;y:number;kind:number;seed:number};
   private progressEnd=0;
+  private monitor?:{actors:'all'|'partial'|'numbers';slots:boolean[];effects:boolean;text:boolean};
+  private monitorNumbers?:Container;
+  private monitorPaused=false;
+  private monitorChoiceTime?:number;
+  private monitorVoiceDurations:Record<string,number>={};
   constructor(private options:SceneOptions){
     this.aside=Boolean(options.costumes?.enabled);
     this.progressEnd=progressEndUid(options.player.episode.events);
@@ -352,9 +358,10 @@ export class StoryScene {
     this.cgSpine.visible=true;this.cgSpine.update(0);
   }
   private update(s:StorySnapshot){
-    this.movie.setPaused(s.paused);
+    this.movie.setPaused(s.paused||this.monitorPaused);
     const previous=this.last;
     this.last=s;
+    if(this.monitor&&s.phase==='choice'&&previous?.phase!=='choice')this.monitorChoiceTime=this.elapsed;
     if(s.epoch!==this.epoch){this.epoch=s.epoch;this.pendingEntry=this.enter(s).catch(error=>{this.diagnostics.push(String(error));this.options.onAction('error',error);});}
     else if(s.retiringPresentation&&s.event?.TextType!==4&&s.phase==='choice'&&previous?.phase!=='choice'){
       this.ready=false;this.pendingEntry=this.captureRetiringText(s).then(()=>{if(s.epoch===this.epoch&&!this.dead)this.ready=true;});
@@ -364,6 +371,7 @@ export class StoryScene {
     if(s.phase==='ended'&&previous?.phase!=='ended')this.options.onAction('ended');
   }
   private async enter(s:StorySnapshot){
+    this.monitorChoiceTime=undefined;
     const version=++this.version;this.ready=false;this.elapsed=0;
     // Native end/next is a popup over the current story, not an empty scene.
     // A new episode creates a new StoryScene and owns resource/audio cleanup.
@@ -376,7 +384,9 @@ export class StoryScene {
     if(s.discontinuous)this.scriptReactions.clear();else this.scriptReactions.complete();
     this.interactionAudio.clear();
     this.interactionEffects.clear();
-    const authored=inheritedState(this.options.player.episode,s.event.Uid);
+    const previous=this.options.player.episode.events[String(this.previousUid)];
+    const isSeek=s.discontinuous||!previous||!(previous.NextEvent===s.event.Uid||previous.HiddenEvent===s.event.Uid||previous.Branchs?.includes(s.event.Uid));
+    const authored=isSeek?inheritedState(this.options.player.episode,s.event.Uid):inheritPresentation(s.event,this.presentationEvent);
     const event:DialogueEvent={...authored,BGM:resolveSpecialBGM(authored,this.options.player.episode.events,this.audioLanguage)};
     const special=await this.specialEvents.enter({epoch:s.epoch,event,text:s.text,audioLanguage:this.audioLanguage,events:this.options.player.episode.events});
     if(this.dead||version!==this.version)return;
@@ -384,13 +394,13 @@ export class StoryScene {
     if(special.skipLine||special.advanceNext){this.options.player.completeNativeEvent(s.epoch);return;}
     if(special.text!==undefined&&event.TextIndex)this.options.player.setTexts({...this.options.player.episode.texts,[event.TextIndex]:special.text});
     this.effects.enter(event,s.epoch);
-    const previous=this.options.player.episode.events[String(this.previousUid)];
     const clearReentry=Number(event.DialogueEventType)===1||(!s.discontinuous&&previous?.TextType===event.TextType&&(Number(previous.DialogueEventType)===1||Boolean(previous.TextIndex)));
     this.clearTextClip=clearReentry?'Dialogue_ClearText_ReEntry':'Dialogue_ClearText_Entry';
-    const isSeek=s.discontinuous||!previous||!(previous.NextEvent===event.Uid||previous.Branchs?.includes(event.Uid));
     if(isSeek)this.reconstructCamera(event.Uid);
     this.filters.enter(event,s.epoch,isSeek);
     this.previousUid=event.Uid;
+    this.presentationEvent=authored;
+    if(this.monitor)this.options.player.setVoiceDuration(this.monitorVoiceDurations[String(event.Uid)]??0,s.epoch);
     this.audio.enter({...event,Voice:dialogueVoiceKey(event,this.options.manifest.scriptReactionSpeakers)},s.epoch,seconds=>this.options.player.setVoiceDuration(seconds,s.epoch));
     this.scriptReactions.enter(event,this.options.manifest.scriptReactionSpeakers??{heroes:{},npcs:[]});
     this.setupCameras(event);
@@ -635,7 +645,7 @@ export class StoryScene {
   }
   tickUI(dt:number){if(Number.isFinite(dt)&&dt>0){this.tickRetiredTexts(dt);this.mindEffects.tick(dt);}}
   private tickBubble(){const motion=this.bubbleMotion;if(!motion)return;const p=bubbleOffset(motion.kind,this.elapsed,motion.seed);motion.node.position.set(motion.x+p.x,motion.y+p.y);motion.node.alpha=this.last?.presentation?1:p.alpha;}
-  tick(dt:number){
+  tick(dt:number,holdNavigation=false){
     if(!this.ready)return;
     this.tickCamera(dt);this.interactionAudio.tick();this.actors.tick(dt);this.interactionEffects.tick(dt);this.costumeEffects.tick(dt);this.audio.tick(dt);this.scriptReactions.tick(dt);this.movie.tick(dt);
     this.tickBubble();
@@ -648,8 +658,51 @@ export class StoryScene {
     for(const view of this.views.values())if(view.visible)view.tick(dt);
     this.mindControls.tick(dt);
     this.options.player.setEffectsComplete(this.movie.isEndEffect&&this.specialEvents.isEndEffect&&this.scriptReactions.isEndEffect({auto:this.options.player.snapshot().auto,forceAuto:Number(this.last?.event?.ForceAuto??0)}),this.epoch);
-    this.options.player.tick(dt);
+    this.options.player.tick(dt,holdNavigation);
     this.tickPresentation(this.options.player.snapshot());
+    if(this.monitor)this.updateMonitor();
+  }
+  get eventTime(){return this.monitorChoiceTime??this.elapsed;}
+  get timingResources(){return {moveTable:this.options.moveTable,transitions:this.options.transitionData};}
+  setMonitorVoiceDurations(durations:Record<string,number>){
+    this.monitorVoiceDurations=durations;
+    const event=this.last?.event,seconds=event&&durations[String(event.Uid)];
+    if(typeof seconds==='number'&&seconds>0)this.options.player.setVoiceDuration(seconds,this.epoch);
+  }
+  prepareMonitorSeek(){this.actors.clear();this.moves.clear();this.clearRetiredNarration();}
+  setMonitorPaused(value:boolean){this.monitorPaused=value;this.movie.setPaused(value||Boolean(this.last?.paused));}
+  setMonitorDisplay(settings:NonNullable<StoryScene['monitor']>){
+    this.monitor=settings;
+    this.setControlsSuppressed(true);
+    this.effects.renderable=settings.effects;
+    this.filters.renderable=settings.effects;
+    this.transitions.renderable=settings.effects;
+    this.mindEffects.renderable=settings.effects;
+    this.interactionEffects.setPreviewVisible(settings.effects);
+    this.costumeEffects.setPreviewVisible(settings.effects);
+    this.updateMonitor();
+  }
+  private updateMonitor(){
+    const settings=this.monitor;
+    if(!settings)return;
+    for(const view of this.views.values())view.renderable=settings.text;
+    for(const retired of this.retiredTexts)retired.view.renderable=settings.text;
+    if(!this.monitorNumbers&&settings.actors==='numbers'){
+      this.monitorNumbers=new Container();this.monitorNumbers.eventMode='none';
+      for(let slot=0;slot<7;slot++){
+        const marker=new Text(String(slot+1),{fontFamily:'KN Bobohei',fontSize:48,fill:0xffffef,stroke:0x3f652a,strokeThickness:7});
+        marker.anchor.set(.5,1);this.monitorNumbers.addChild(marker);
+      }
+      this.world.addChild(this.monitorNumbers);
+    }
+    for(let slot=0;slot<7;slot++){
+      const view=this.actors.getActorView(slot),marker=this.monitorNumbers?.children[slot];
+      if(view)view.renderable=settings.actors==='all'||(settings.actors==='partial'&&Boolean(settings.slots[slot]));
+      if(marker){
+        marker.visible=settings.actors==='numbers'&&Boolean(view);
+        if(view)marker.position.set(view.x,view.y-50);
+      }
+    }
   }
   getDiagnostics(){return {ready:this.ready,event:this.last?.event?.Uid,camera:this.camera,cameraDiagnostics:this.cameraTimeline.getDiagnostics(),bodyPath:this.currentBodyPath,scene:this.diagnostics,actors:this.actors.getDiagnostics(),moves:this.moves.getDiagnostics(),effects:this.effects.getDiagnostics(),interactionEffects:this.interactionEffects.getDiagnostics(),costumeEffects:this.costumeEffects.getDiagnostics(),filters:this.filters.getDiagnostics(),transitions:this.transitions.getDiagnostics(),audio:this.audio.diagnostics,activeAudio:this.audio.getActivePlayback(),ui:[...this.views.values()].flatMap(v=>v.getDiagnostics()),controls:this.controls.getDiagnostics(),mind:{state:this.options.player.mind.snapshot(),diagnostics:this.mindControls.getDiagnostics()}};}
   whenReady(){return this.pendingEntry;}

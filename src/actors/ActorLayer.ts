@@ -28,11 +28,13 @@ import { PinchBounce, easeInElastic17 } from "./bounce.ts";
 import {nativeStorySkin} from '../engine/actor-variants.ts';
 import {nativeStoryAnimation,nativeBattleStanding} from './native-animation.ts';
 import type {NativeBlendRow} from './native-blending.ts';
+import { withStoryClips, type StorySpineClip } from './story-clip.ts';
 
 export interface ActorAsset {
   id: string;
   skeletonUrl: string;
   atlasUrl: string;
+  authoredClips?: StorySpineClip[];
   scale?: number;
   /** Original Unity SkeletonDataAsset import scale, independent of display scale. */
   unitySkeletonScale?: number;
@@ -98,7 +100,16 @@ type Session = {
 };
 type Diagnostic = { kind: string; slot?: number; [key: string]: unknown };
 const assetKey = (asset: ActorAsset) =>
-  JSON.stringify([asset.id, asset.skeletonUrl, asset.atlasUrl]);
+  JSON.stringify([asset.id, asset.skeletonUrl, asset.atlasUrl, asset.authoredClips ?? []]);
+function createActorSpine(asset: ActorAsset): Spine {
+  const stock = Spine.from(asset.skeletonUrl, asset.atlasUrl, {autoUpdate:false});
+  if (!asset.authoredClips?.length) return stock;
+  try {
+    return new Spine(withStoryClips(stock.skeleton.data, asset.authoredClips), {autoUpdate:false});
+  } finally {
+    stock.destroy({children:true,texture:false,baseTexture:false});
+  }
+}
 const bounded = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 
@@ -252,7 +263,7 @@ export class ActorLayer extends Container {
   static validateAsset(asset:ActorAsset,skin?:string):void {
     let spine:Spine|undefined;
     try {
-      spine=Spine.from(asset.skeletonUrl,asset.atlasUrl,{autoUpdate:false});
+      spine=createActorSpine(asset);
       if(skin&&!spine.skeleton.data.findSkin(skin))throw Error('Missing outfit skin '+skin);
     } finally { spine?.destroy({children:true,texture:false,baseTexture:false}); }
   }
@@ -269,7 +280,7 @@ export class ActorLayer extends Container {
     const staged:{actor:Actor;next:Pick<ActorPose,'asset'|'skin'|'nativeSkinDefault'|'blendingRows'>;spine:Spine}[]=[];
     try {
       for(const {actor,next} of changes){
-        const spine=Spine.from(next.asset.skeletonUrl,next.asset.atlasUrl,{autoUpdate:false});
+        const spine=createActorSpine(next.asset);
         staged.push({actor,next,spine});installManualPose(spine);
         const skinName=next.nativeSkinDefault?nativeStorySkin(next.skin,next.nativeSkinDefault,spine.skeleton.data.skins.map(s=>s.name)):next.skin;
         const skin=skinName?spine.skeleton.data.findSkin(skinName):spine.skeleton.data.defaultSkin;
@@ -366,11 +377,7 @@ export class ActorLayer extends Container {
           await Assets.load([pose.asset.skeletonUrl, pose.asset.atlasUrl]);
           loaded = true;
           if (!this.gate.isCurrent(revision)) return;
-          const spine = Spine.from(
-            pose.asset.skeletonUrl,
-            pose.asset.atlasUrl,
-            { autoUpdate: false },
-          );
+          const spine = createActorSpine(pose.asset);
           installManualPose(spine);
           const view = new Container();
           view.eventMode = "static";

@@ -168,6 +168,7 @@ export class AudioDirector {
   private blocked=new Set<AudioPort>();
   private active=new Set<AudioPort>();
   private suspended=false;
+  private monitorOffsets=new WeakMap<AudioPort,number>();
   readonly diagnostics:string[]=[];
   constructor(sources:Record<string,string>,factory?:()=>AudioPort,sfxPool?:WebAudioSfxPool|null){
     this.sources=sources;
@@ -175,7 +176,7 @@ export class AudioDirector {
     this.sfxPool=sfxPool!==undefined?sfxPool:(factory?null:defaultWebAudioSfxPool());
   }
   /** Native SoundMgr.LoadClipFallback (CN 1.7.0 0x73d5324): preferred language falls back to alternate language. */
-  private resolveVoiceUrl(name:string):string|undefined {
+  resolveVoiceUrl(name:string):string|undefined {
     const primary=this.voiceSources??this.sources;
     return primary[name]??this.voiceFallback?.[name];
   }
@@ -239,6 +240,24 @@ export class AudioDirector {
   pause(){if(this.suspended)return;this.suspended=true;for(const sound of this.active){if(!sound.paused&&!sound.ended&&!this.finished.has(sound))this.resumeSounds.add(sound);sound.pause();}}
   resume(){if(!this.suspended)return;this.suspended=false;for(const sound of this.resumeSounds)if(this.active.has(sound)&&!sound.ended&&!this.finished.has(sound))void sound.play().catch(error=>{if(this.active.has(sound)&&error?.name!=='AbortError')this.blocked.add(sound);});this.resumeSounds.clear();}
   unlock(){this.sfxPool?.unlock();if(this.suspended)return;for(const sound of this.blocked)if(!this.finished.has(sound))void sound.play().then(()=>this.blocked.delete(sound)).catch(()=>{});}
+  get monitorMusicTime(){return this.bgm?.currentTime??0;}
+  seekMonitor(voiceTime:number,musicTime:number){
+    for(const sound of [...this.effects])this.stopCue(sound);
+    const seek=(sound:AudioPort|null,time:number,loop:boolean)=>{
+      if(!sound)return;
+      const update=()=>{
+        const requested=this.monitorOffsets.get(sound);
+        if(requested===undefined||!this.active.has(sound)||!Number.isFinite(sound.duration)||sound.duration<=0)return;
+        this.monitorOffsets.delete(sound);
+        if(loop)sound.currentTime=requested%sound.duration;
+        else if(requested<sound.duration)sound.currentTime=requested;
+        else this.stopCue(sound);
+      };
+      if(!this.monitorOffsets.has(sound)&&!Number.isFinite(sound.duration))sound.addEventListener('loadedmetadata',update,{once:true});
+      this.monitorOffsets.set(sound,Math.max(0,time));update();
+    };
+    seek(this.voice,voiceTime,false);seek(this.bgm,musicTime,true);
+  }
   getActivePlayback():{bgm?:string;voice?:string;reaction?:string;effects:string[]}{
     const keyOf=(sound:AudioPort|null)=>sound&&this.active.has(sound)?sound.sourceKey:undefined;
     return {

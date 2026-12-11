@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {StoryPlayer,inheritedState,type StoryEpisode} from '../src/engine/story.ts';
+import {StoryPlayer,inheritedState,inheritPresentation,buildEpisode,type StoryEpisode} from '../src/engine/story.ts';
 function player(branch=false){
  const events={10:{Uid:10,EpisodeUid:1,NextEvent:30,HiddenEvent:20,TextType:0,TextIndex:'a',...(branch?{Branchs:[40],BranchTexts:['d']}:{} )},20:{Uid:20,EpisodeUid:1,NextEvent:0,DialogueEventType:1,TextType:0,TextIndex:'b'},30:{Uid:30,EpisodeUid:1,NextEvent:0,TextType:0,TextIndex:'c'},40:{Uid:40,EpisodeUid:1,NextEvent:0,TextType:0,TextIndex:'d'}};
  const p=new StoryPlayer({uid:1,chapterUid:1,title:'',events,characters:{},texts:{a:'surface',b:'inner',c:'next',d:'branch'}} as StoryEpisode);p.start();return p;
@@ -25,4 +25,17 @@ test('hidden event inheritance includes its source owner background rather than 
 test('Previous skips the readable Hidden row and returns to the surface owner',()=>{
  const p=player();p.enterMind();p.completeText();p.advance();assert.equal(p.snapshot().event?.Uid,30);
  p.rewind();assert.equal(p.snapshot().event?.Uid,10);
+});
+
+test('live arrival keeps background and music from the actual incoming route',()=>{
+ const events={
+  1:{Uid:1,EpisodeUid:1,NextEvent:0,TextType:0,TextIndex:'',Branchs:[2,3]},
+  2:{Uid:2,EpisodeUid:1,NextEvent:4,TextType:0,TextIndex:'',BG:['left'],BGM:'leftBgm'},
+  3:{Uid:3,EpisodeUid:1,NextEvent:4,TextType:0,TextIndex:'',BG:['right'],BGM:'rightBgm'},
+  4:{Uid:4,EpisodeUid:1,NextEvent:0,TextType:0,TextIndex:'',BG:[null],BGM:''},
+ };
+ const ep=buildEpisode({ChapterUid:1,episodes:{1:{events,characters:{}}}},1,{});
+ const seek=inheritedState(ep,4), walked=inheritPresentation(events[4],inheritedState(ep,3));
+ assert.deepEqual([seek.BG?.[0],seek.BGM],['left','leftBgm']);
+ assert.deepEqual([walked.BG?.[0],walked.BGM],['right','rightBgm']);
 });
