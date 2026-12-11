@@ -15,7 +15,9 @@ test('hide cancels source coroutine and showing restarts from cached base scale'
   motion.setEnabled(false);assert.equal(motion.tick(.1),undefined);motion.setEnabled(true);assert.deepEqual(motion.tick(.1),{x:1,y:1});
 });
 test('legacy source clip keys and 2.5 second loop retain authored Icon quaternion and Y',()=>{
-  const clip=JSON.parse(readFileSync(new URL('../docs/evidence/mind-button-animation.json',import.meta.url),'utf8')) as MindRevertAnimation;
+  const clip=JSON.parse(readFileSync(new URL('../public/data/mind-button-animation.json',import.meta.url),'utf8')) as MindRevertAnimation;
+  assert.equal(clip.objectKey,'CAB-2df5c8b1371e1b245f4ab1e945050ebb:-2519582970819892275');
+  assert.equal(clip.duration,2.5);assert.equal(clip.wrapMode,2);
   const sample=sampleMindRevert(clip,0);assert.equal(sample.find(s=>s.property==='m_AnchoredPosition.y')?.value,-149);
   assert.equal(sample.find(s=>s.property==='quaternion.w')?.value,1);
   assert.deepEqual(sampleMindRevert(clip,.75),sampleMindRevert(clip,3.25));

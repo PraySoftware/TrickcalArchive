@@ -6,4 +6,34 @@ test('6000.3 source ColorTween is linear RGBA and its synchronous first step use
 test('state priority retains Pressed outside, then Selected after Up until deselected',()=>{const m=new ButtonColor(colors);m.update({hover:true,selected:true,pressed:true});m.tick(.1);assert.equal(m.state,'Pressed');m.update({hover:false});m.tick(.1);assert.equal(m.state,'Pressed');m.update({pressed:false});m.tick(.1);assert.deepEqual(m.value,colors.m_SelectedColor);m.update({selected:false});m.tick(.1);assert.deepEqual(m.value,white);});
 test('retargeting begins from current renderer modulation, without multiplying the old tint again',()=>{const m=new ButtonColor(colors);m.update({hover:true});m.tick(.05);near(m.value.r,.98);m.update({pressed:true});m.tick(.05);near(m.value.r,.88);});
 test('multiplier affects RGBA and OnDisable stops the tween and instantly clears to white',()=>{const m=new ButtonColor({...colors,m_ColorMultiplier:.5});near(m.value.a,.5);m.update({pressed:true});m.tick(.02);m.update({active:false});assert.deepEqual(m.value,white);m.tick(1);assert.deepEqual(m.value,white);m.update({active:true});near(m.value.r,.5);});
-test('all six source nonwhite ColorTint buttons resolve their exact TargetGraphic, while all-white states remain inert',()=>{const data=JSON.parse(readFileSync(new URL('../public/data/ui-interactions.json',import.meta.url),'utf8')),main=JSON.parse(readFileSync(new URL('../public/data/ui-layout.json',import.meta.url),'utf8')),popups=JSON.parse(readFileSync(new URL('../public/data/popups.json',import.meta.url),'utf8'));let count=0;for(const [path,entry]of Object.entries(data.buttons) as any){const b=entry.components.Button?.data;if(!b)continue;const layout=entry.owner==='WindowDialogue'?main:popups.layouts[entry.owner];const result=resolveButtonColorSource(layout,path);if(b.m_Transition===1&&JSON.stringify(b.m_Colors.m_NormalColor)!==JSON.stringify(b.m_Colors.m_PressedColor)){count++;assert.ok(result?.targetPath,path);assert.ok(layout.nodes.find((n:any)=>n.path===result.targetPath).components.includes(String(b.m_TargetGraphic.m_PathID)));}else if(b.m_Transition!==1||['Normal','Highlighted','Pressed','Selected','Disabled'].every(state=>['r','g','b','a'].every(c=>b.m_Colors[`m_${state}Color`][c]===b.m_Colors.m_NormalColor[c])))assert.equal(result,undefined,path);}assert.equal(count,6);});
+test('released Button components resolve their exact ColorTint TargetGraphic, and uniform states remain inert',()=>{
+  const main=JSON.parse(readFileSync(new URL('../public/data/ui-layout.json',import.meta.url),'utf8'));
+  const popups=JSON.parse(readFileSync(new URL('../public/data/popups.json',import.meta.url),'utf8'));
+  const expected:Record<string,string>={
+    'WindowDialogue/UI/CinematicUI/UIOnBtn':'-2427682204870485240',
+    'WindowDialogue/UI/CinematicUI/UIOffBtn':'-4179403713236074938',
+    'PopupDialogueLog/HeaderGroup/CloseButton':'635905458216315943',
+    'PopupDialogueSkip/HeaderGroup/CloseButton':'-2280350262027038374',
+    'PopupDialogueEnd/HeaderGroup/CloseButton':'-3322437270896026881',
+    'DialogueLogSlot/ButtonGroup/MoveBtn':'-7836551324409070535',
+    'DialogueLogSlot/ButtonGroup/VoiceBtn':'-2006898965472559265',
+    'EpisodeSlot':'9016431015121288266',
+  };
+  if(popups.layouts.heroskinslot)expected['HeroSkinSlot/Panel/Button_Popup']='8986573834649990980';
+  const resolved:Record<string,string>={};
+  for(const layout of [main,...Object.values(popups.layouts)]){
+    for(const {path,className,data} of layout.components){
+      if(className!=='Button')continue;
+      const result=resolveButtonColorSource(layout,path);
+      if(!Object.hasOwn(expected,path)){assert.equal(result,undefined,path);continue;}
+      assert.ok(result,path);
+      const targetPath=path==='EpisodeSlot'?'EpisodeSlot/Axis/BaseGroup':path;
+      assert.equal(result.targetPath,targetPath,path);
+      if(path!=='EpisodeSlot'&&!path.endsWith('/VoiceBtn'))assert.notDeepEqual(data.m_Colors.m_NormalColor,data.m_Colors.m_PressedColor,path);
+      assert.equal(result.targetId,data.m_TargetGraphic.m_PathID,path);
+      assert.ok(layout.nodes.find((n:{path:string})=>n.path===targetPath)?.components.includes(result.targetId),path);
+      resolved[path]=result.targetId;
+    }
+  }
+  assert.deepEqual(resolved,expected);
+});

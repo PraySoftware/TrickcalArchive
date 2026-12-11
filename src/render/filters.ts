@@ -379,7 +379,8 @@ function emitterSamples(emitter:FilterEmitter,seconds:number,seed:number,shaderT
       textureUrl:uv.enabled&&number(uv.mode)===1?emitter.sprites[frame]?.url??'':emitter.material.textureUrl??emitter.sprites[0]?.url??'',
       textureFrame,canvasTransform:emitter.canvasTransform,
       x:meshParticle?0:cx*pixel,y:meshParticle?0:-cy*pixel,width:Math.abs(width*pixel),height:Math.abs(height*pixel),rotation:angle,
-      anchorX:.5-number(pivot.x),anchorY:.5-number(pivot.y)*(height?originalHeight/height:1),
+      // Unity offsets the billboard in Y-up space. Increasing a Pixi anchor moves the image up.
+      anchorX:.5-number(pivot.x),anchorY:.5+number(pivot.y)*(height?originalHeight/height:1),
       color:packRgb(rgba[0],rgba[1],rgba[2]),alpha:rgba[3],rgba,progress,mix,
       blend:number(object(emitter.material.blend.destBlend).val)===1?'add':'normal',mesh:meshParticle,
       nativeShader:useNativeShader?{time:shaderTime,color:rgba,customData}:undefined,

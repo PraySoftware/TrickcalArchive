@@ -9,16 +9,39 @@ import {samplePopupParticles} from '../src/ui/popup-particles.ts';
 import {Container} from 'pixi.js';
 import {ButtonBindings} from '../src/ui/button-bindings.ts';
 const json=(path:string)=>JSON.parse(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
-test('outfit data is split by chapter unit and keeps active native skin identities',()=>{
- const files=readdirSync(new URL('../public/data/costumes',import.meta.url));assert.ok(!files.includes('10047.json'));
- let count=0;
- for(const file of files){const catalog=json('public/data/costumes/'+file);assert.equal(file,catalog.unitUid+'.json');
-  for(const outfit of catalog.outfits){count++;assert.ok(outfit.actor.unitySkeletonScale>0);for(const locale of ['zh-CN','zh-TW','en','ja'])assert.ok(outfit.names[locale]);
-   for(const row of outfit.reactions){assert.equal(row.SkinUid,outfit.uid);assert.equal(row.HeroUid,catalog.unitUid);}
+test('every chapter unit has a catalog and native outfit and reaction identities are preserved',()=>{
+ const files=new Set(readdirSync(new URL('../public/data/costumes',import.meta.url)));
+ for(const chapter of readdirSync(new URL('../public/data/chapters',import.meta.url))){
+  const episodes=json('public/data/chapters/'+chapter).episodes;
+  for(const episode of Object.values(episodes) as {characters:Record<string,{Characters:number[]}>}[]){
+   for(const frame of Object.values(episode.characters))for(const uid of frame.Characters){
+    if(uid)assert.ok(files.has(uid+'.json'),chapter+' lacks a catalog for '+uid);
+   }
+  }
+ }
+ // HeroAffinityReaction records for alternate units retain the original voice owner.
+ const reactionOwners:Record<number,number>={12101:10081,12102:10063,12103:10073,12104:10075,12105:10079,12106:10082,
+  12107:10084,12108:10085,12109:10088,12110:10089,12111:10090,12112:10085};
+ const skinUnits=new Map<number,number>();
+ for(const file of files){
+  const catalog=json('public/data/costumes/'+file);assert.equal(file,catalog.unitUid+'.json');
+  for(const outfit of catalog.outfits){
+   assert.ok(!skinUnits.has(outfit.uid),'Duplicate native skin '+outfit.uid);skinUnits.set(outfit.uid,catalog.unitUid);
+   assert.ok(outfit.actor.unitySkeletonScale>0);
+   for(const locale of ['zh-CN','zh-TW','en','ja'])assert.ok(outfit.names[locale]);
+   for(const row of outfit.reactions){
+    assert.equal(row.SkinUid,outfit.uid);assert.equal(row.HeroUid,reactionOwners[catalog.unitUid]??catalog.unitUid);
+   }
    for(const e of outfit.effects)assert.ok(e.url,'Missing costume effect URL '+e.name);
   }
  }
- assert.equal(count,14);assert.ok(!json('public/data/costumes/10016.json').outfits.some((o:any)=>o.uid===1001606));
+ // The original fourteen known-good skins span six units. Larger releases include more.
+ const originalOutfits={10006:[1000601,1000602,1000603,1000604],10016:[1001601,1001602,1001603,1001604],
+  10018:[1001801,1001802],10032:[1003201],10039:[1003901,1003902],20002:[200021]};
+ for(const [unit,skins] of Object.entries(originalOutfits))for(const uid of skins){
+  assert.equal(skinUnits.get(uid),Number(unit),'Missing or misplaced active native skin '+uid);
+ }
+ assert.ok(!skinUnits.has(1001606),'Inactive Erpin skin is selectable');
 });
 test('each outfit atlas, imported skin and representative source motions produce finite poses',()=>{
  for(const file of readdirSync(new URL('../public/data/costumes',import.meta.url)))for(const o of json('public/data/costumes/'+file).outfits){

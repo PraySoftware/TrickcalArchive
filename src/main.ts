@@ -28,7 +28,7 @@ import type {TmpFontFile} from './render/tmp-text.ts';
 import type {EmoticonRow,EffectRow} from './render/effects.ts';
 import type {TransitionData} from './render/transitions.ts';
 import type {InteractionData} from './engine/interactions.ts';
-import {previewAffinityLevel} from './engine/interactions.ts';
+import {costumeReactionGroup,previewAffinityLevel} from './engine/interactions.ts';
 import type {MindRevertAnimation} from './ui/mind-button-motion.ts';
 import type {MindEffectsDefinition} from './render/mind-effects.ts';
 import type {PrefabAnimationData} from './render/prefab-animation.ts';
@@ -183,7 +183,7 @@ async function prepareCostume(outfit:Costume,epoch:number,unitUid:number,current
   if(!current())return;
   try { ActorLayer.validateAsset(outfit.actor,outfit.spineSkin); }
   catch(error){await resources.forget(outfit.actor.skeletonUrl);throw error;}
-  interactionData.groups[String(outfit.uid)]={rows:outfit.reactions};
+  interactionData.groups[String(outfit.uid)]=costumeReactionGroup(unitUid,outfit.uid,outfit.reactions);
   for(const [key,url] of Object.entries(outfit.audio.kor))interactionData.assets[key]={url};
   Object.assign(manifest.audio,outfit.audio.kor);scene.audio.addSources(outfit.audio.kor);
   manifest.audioLocales??={};manifest.audioLocales.jpn??={};Object.assign(manifest.audioLocales.jpn,outfit.audio.jpn);
@@ -315,6 +315,11 @@ async function bootData(){
   storyFonts={...tmpFonts,fallbackOrder:languageFontFallback(languages.value.story)};
   manifest.tmpFonts=tmpFonts;
   manifest.strings=uiStrings(languages.value.ui,interfaceTexts);
+  // Split episode manifests omit shared touch voices. Register both languages
+  // before inventory and playback so the native alternate-language fallback agrees.
+  for(const [key,asset] of Object.entries(interactionData.assets))manifest.audio[key]=asset.url;
+  manifest.audioLocales??={};
+  manifest.audioLocales.jpn={...interactionData.audioLocales?.jpn,...manifest.audioLocales.jpn};
   uiAudio=new AudioDirector(manifest.audio);applyAudioVolumes();
   titleAnimation=await fetchJSON<PrefabAnimationData>('/data/title-animation.json');
   clearTextAnimation=await fetchJSON<PrefabAnimationData>('/data/ui-text-animations.json');

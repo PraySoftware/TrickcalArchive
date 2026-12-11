@@ -18,6 +18,16 @@ test('missing preferred voice preloads the alternate language fallback as in nat
  const x=input();x.manifest.audioLocales.jpn={};const urls=collectEpisodeResources(x);assert.ok(urls.includes('/kor.wav'));
  const y=input();y.voice='kor';delete y.manifest.audio.line;const urlsKor=collectEpisodeResources(y);assert.ok(urlsKor.includes('/jpn.wav'));
 });
+test('shared reaction voices prepare the selected language even with a split episode manifest',()=>{
+ const x=input();x.episode.characters['10']={Characters:[10006]};
+ x.interactions.characters['10006']={defaultSkinUid:1000601,skinUids:[1000601]};
+ x.interactions.groups['1000601']={rows:[{audioKey:'touch'}]};
+ x.interactions.assets.touch={url:'/shared-kor.mp3'};
+ assert.ok(collectEpisodeResources(x).includes('/shared-kor.mp3'));
+ x.interactions.audioLocales={jpn:{touch:'/shared-jpn.mp3'}};
+ const chosen=collectEpisodeResources(x);
+ assert.ok(chosen.includes('/shared-jpn.mp3'));assert.ok(!chosen.includes('/shared-kor.mp3'));
+});
 test('emoticon animation sound cues are prepared before the source effect begins',()=>{
  const x=input();x.episode.events['10'].EmoticonUid=[7];x.emoticonTable={'7':{EmoticonType:'Idea_2'}};x.manifest.audio.SFX_Emoticon_Idea='/idea.wav';
  assert.ok(collectEpisodeResources(x).includes('/idea.wav'));

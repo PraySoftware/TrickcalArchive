@@ -1,10 +1,28 @@
 """Export chapter cast outfits into independent, lazy-loadable catalogs. No device input/writes."""
-import hashlib,json
+import hashlib,json,os
+from pathlib import Path
 from prepare_assets import Preparer,ROOT,CURRENT,SOURCE,read_json,write_json,select_resource,digest,unity_key,resolve_tree_refs
 from prepare_runtime_effects import RecoveredPreparer
 from prepare_history_portraits import exact_hero_head
 from prepare_interactions import decode_reaction,select_audio
 from prepare_smash import prepare_effect
+
+def cached_costume_bundles(prepared, source_tables):
+    """Reuse captured device bundles only when both table revision and bytes match."""
+    receipt_path = prepared / 'docs/evidence/costumes.json'
+    if not receipt_path.is_file():
+        return {}
+    receipt = read_json(receipt_path)
+    if receipt.get('sourceTables') != source_tables:
+        return {}
+    result = {}
+    for source, record in receipt.get('bundles', {}).items():
+        if not record.get('currentLocalPath') or not record.get('deviceSha256'):
+            continue
+        path = prepared / record['currentLocalPath']
+        if path.is_file() and digest(path) == record['deviceSha256']:
+            result[source] = {**record, 'currentLocalPath': str(path.resolve()), 'snapshotMatches': False}
+    return result
 
 def main():
     p=RecoveredPreparer(ROOT,SOURCE,SOURCE/'reports/main_story_recovery/s1/recovery.json')
@@ -37,6 +55,11 @@ def main():
     texts={lang:read_json(ROOT/f'public/data/locales/{lang}.json') for lang in ['zh-CN','zh-TW','en','ja']}
     portrait_rows=p.rows("select * from resources where type='Sprite' and containers like '%rawsprites/dialogue/herohead/%'")
     evidence={'units':{},'assets':[],'missingVoices':[],'sourceTables':{name:digest(CURRENT/('decoded/normalized/AllSkinInfo.json.gz' if name=='AllSkinInfo' else 'decoded/tables/'+name+'.json.gz')) for name in ['AllSkinInfo','SkinItem','HeroAffinityReaction']},'uiReference':'WindowHeroSkin / HeroSkinSlot, original 1120x398 horizontal outfit cards'}
+    previous = Path(os.environ.get('TRICKCAL_STORY_ROOT', str(SOURCE.parent / 'TrickcalStoryteller')))
+    for source, record in cached_costume_bundles(previous, evidence['sourceTables']).items():
+        name = source.removeprefix('source/device/AssetBundles/Android/')
+        if name not in p.recovered and not (SOURCE / source).is_file():
+            p.verified_local[source] = p.bundles[source] = record
     exported={};effect_defs={}
     for uid in ids:
         unit=heroes.get(str(uid)) or npcs.get(str(uid))

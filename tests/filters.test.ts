@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Container} from 'pixi.js';
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync} from 'node:fs';
 import {FilterLayer,bloomSettings,parseFilterColor,sampleFilterParticles,type FilterPlayback,type FilterDefinition} from '../src/render/filters.ts';
 
 const definition=(name:string)=>JSON.parse(readFileSync(new URL('../public/data/filters/'+name+'.runtime.json',import.meta.url),'utf8')) as FilterDefinition;
@@ -50,7 +50,18 @@ test('original spotlight has two persistent source light planes after Start',()=
   const planes=particles.filter(p=>p.emitterPath.includes('Spotlight_Loop'));assert.equal(planes.length,2);
   assert.equal(planes[0].width,1350);assert.equal(planes[0].height,1800);
   assert.ok(planes.some(p=>p.blend==='normal'));assert.ok(planes.some(p=>p.blend==='add'));
-  assert.ok(particles.every(p=>p.textureUrl.startsWith('/media/filters/')));
+  for(const p of particles){
+    const source=spotlight.emitters.find(e=>e.path===p.emitterPath);
+    const sprite=source?.sprites.find(s=>s.url===p.textureUrl);
+    assert.ok(sprite,`Missing original sprite for ${p.emitterPath}`);
+    if(planes.includes(p)){
+      assert.equal(sprite.name,'FX_IN_Spotlight');
+      assert.ok(Math.abs(p.anchorY-.15)<1e-6);
+      assert.ok(p.y+(1-p.anchorY)*p.height>0,'The light must reach below the center of the stage');
+    }
+    assert.match(sprite.url,/^\/media\//);
+    assert.ok(statSync(new URL('../public'+sprite.url,import.meta.url)).isFile());
+  }
 });
 
 test('focus starts after its source Start phase and is deterministic across arbitrary seeks',()=>{

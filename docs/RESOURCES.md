@@ -84,8 +84,24 @@ python tools/prepare_loading.py
 python tools/prepare_costumes.py
 ```
 
+换装准备器也会从 `TRICKCAL_STORY_ROOT/docs/evidence/costumes.json` 查找先前读取过的设备 bundle。它核对原版三张换装表的 SHA-256 和每个 bundle 的设备摘要。对于已经发布的包，若骨骼、图集、肖像和音频都在包内，可以单独恢复缺失服装的目录条目。例如下列命令把奈尔 1000604 的修正版目录写入独立输出目录。开发预览使用该目录的 `data/costumes/10006.json` 和原发布包的媒体。
+
+```sh
+python tools/restore_costume_catalog.py --skin 1000604 --prepared PATH_TO_PREPARED_STORY --research PATH_TO_RESEARCH --pack RELEASE/pack --mp3-cache RELEASE/_mp3_cache --output CORRECTED_PACK
+```
+
+原版 WAV 已转码时，工具按 WAV 的 SHA-256 查找缓存，并核对发布 MP3 的字节。带独立特效定义的衣装需通过完整换装准备器导出。
+
 其余字体、UI 动画、特效、标题和互动步骤按各 prepare 脚本的说明执行。`prepare_story_chapter.py --chapter <UID>` 仅增量准备指定章节，缺正文会停止，不生成伪回放。准备后必须执行 assets:check，并用实际 browser 验收，而不能把所有 prepare 脚本当作不分顺序的批处理。
 
 ## 批量测试目录
+
+从运行时仓库执行 `npm run test:assets -- /path/to/pack` 可直接验收外部包。测试会同时对齐工作目录和模块相对路径，开发用的 `public/` 可以保留自己的素材。
+
+批量包中的人物互动使用共享 `data/interactions.json`。打包器会保留原语音行对应的日语资源，缺少首选语言时，播放器查询另一语言。已有国服 1.7.0 发布包若只保存了通用韩语索引，可以用下面的命令从同包衣装目录恢复已有日语绑定。输出应写入工作副本。
+
+```sh
+python tools/restore-interaction-locales.py /path/to/source/pack /path/to/copy/pack/data/interactions.json
+```
 
 新目录入口按 `data/test-catalog.json` 准入清单展示剧情。批量包使用 `data/entries/<episodeUid>/{manifest,catalog}.json` 隔离每段资源，媒体按 SHA-256 存在 `media/pool/`；相同字节只存一份。开发时可用进程环境变量 `TRICKCAL_RESOURCE_ROOT` 指向外部包，无须导入 public。详细准备、解码检查和部署流程见 [运维交接](../deploy/OPERATIONS.md)。

@@ -18,8 +18,6 @@ export function collectReplayResources(input:InventoryInput):string[]{
 export function collectEpisodeResources({episode,manifest:m,voice,common,interactions:i,emoticonTable}:InventoryInput):string[]{
  const urls=new Set(resourceURLs([common,m.ui,m.uiRawImages,m.uiSpines,m.uiSdfs,m.fonts,m.interactionEffects]));
  const add=(value:unknown)=>resourceURLs(value).forEach(url=>urls.add(url));
- const voiceMap=voice==='kor'?m.audio:m.audioLocales?.[voice]??{};
- const fallbackVoiceMap=voice==='kor'?m.audioLocales?.jpn??{}:m.audio;
  const heroes=new Set<number>(),voiceKeys=new Set<string>(),keys=new Set<string>();
  const strings=(value:unknown)=>{if(typeof value==='string')keys.add(value);else if(Array.isArray(value))value.forEach(strings);else if(value&&typeof value==='object')Object.values(value).forEach(strings);};
  for(const frame of Object.values(episode.characters))for(const uid of frame.Characters??[])if(Number(uid))heroes.add(Number(uid));
@@ -44,9 +42,9 @@ export function collectEpisodeResources({episode,manifest:m,voice,common,interac
  for(const key of Object.keys(m.audio).filter(k=>/Common_(?:Button|Popup)/i.test(k)))keys.add(key);
  for(const key of keys){add(m.images[key]);add(m.actors[key]);add(m.audio[key]);if(i.assets[key]&&!voiceKeys.has(key))add(i.assets[key]);}
  for(const key of voiceKeys){
-  const primary=voice==='kor'?i.assets[key]?.url??voiceMap[key]:voiceMap[key];
-  // Native SoundMgr.LoadClipFallback (CN 1.7.0 0x73d5324) falls back to the alternate voice language.
-  add(primary??fallbackVoiceMap[key]);
+  const kor=i.assets[key]?.url??m.audio[key];
+  const jpn=m.audioLocales?.jpn?.[key]??i.audioLocales?.jpn?.[key];
+  add(voice==='kor'?kor??jpn:jpn??kor);
  }
  // All source UI helper skeletons can be instantiated by a later text/mind state.
  add(m.actors.emoticon);add(m.actors.youngchun);

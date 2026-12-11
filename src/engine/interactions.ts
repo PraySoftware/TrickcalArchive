@@ -1,9 +1,19 @@
 import {VOICE_INTERRUPTED_EVENT,type AudioPort} from './audio.ts';
 export interface ReactionRow {Uid:number;SkinUid:number;HeroUid:number;ReactionLv:number;Reaction:number;AffinityLv:number;StateType:number;Voice:string;audioKey:string|null;HeroSwapSlotOrder?:number}
+interface ReactionGroup {rows:ReactionRow[];costumeAlias?:{unitUid:number;heroUid:number}}
+export function costumeReactionGroup(unitUid:number,skinUid:number,rows:ReactionRow[]):ReactionGroup {
+ const heroUid=rows[0]?.HeroUid;
+ // Some alternate units have a separate skin with reactions all owned by the original hero.
+ if(heroUid&&heroUid!==unitUid&&rows.every(row=>row.SkinUid===skinUid&&row.HeroUid===heroUid)){
+  return {rows,costumeAlias:{unitUid,heroUid}};
+ }
+ return {rows};
+}
 export interface SmashGrade {grade:number;minimumStack:number;maximumStack:number|null;sfxKey:string;effectId:string}
 export interface InteractionData {
  reactionTypes:Record<string,number>;stateTypes:Record<string,number>;sfx:Record<string,Record<string,string>>;
- groups:Record<string,{rows:ReactionRow[]}>;characters:Record<string,{defaultSkinUid:number;skinUids:number[]}>;assets:Record<string,{url:string}>;
+ groups:Record<string,ReactionGroup>;characters:Record<string,{defaultSkinUid:number;skinUids:number[]}>;assets:Record<string,{url:string}>;
+ audioLocales?:{jpn?:Record<string,string>};
  smash?:{grades:SmashGrade[];effects:Record<string,{dataUrl:string;[key:string]:unknown}>;[key:string]:unknown};
 }
 export interface ReactionContext {heroUid:number;skinUid?:number;reactionLevel:number;affinityLevel:number;swapSlotOrder?:number}
@@ -22,8 +32,12 @@ export function reactionAudio(data:InteractionData,context:ReactionContext,gestu
  const skinUid=context.skinUid??data.characters[String(context.heroUid)]?.defaultSkinUid;
  const state=phase==='start'?0:phase==='during'?1:phase==='end2'?3:2,reaction=data.reactionTypes[gesture];
  let selected:ReactionRow|undefined;
- for(const row of data.groups[String(skinUid)]?.rows??[]){
-  if(row.SkinUid!==skinUid||row.HeroUid!==context.heroUid||row.Reaction!==reaction||row.StateType!==state||(row.HeroSwapSlotOrder??0)!==(context.swapSlotOrder??0))continue;
+ const group=data.groups[String(skinUid)];
+ const alias=group?.costumeAlias;
+ const heroUid=alias?.heroUid??context.heroUid;
+ const rows=alias&&alias.unitUid!==context.heroUid?[]:group?.rows??[];
+ for(const row of rows){
+  if(row.SkinUid!==skinUid||row.HeroUid!==heroUid||row.Reaction!==reaction||row.StateType!==state||(row.HeroSwapSlotOrder??0)!==(context.swapSlotOrder??0))continue;
   if(row.AffinityLv>context.affinityLevel)break;selected=row;
  }
  const voice=selected?.audioKey&&data.assets[selected.audioKey]?selected.audioKey:undefined;

@@ -132,7 +132,7 @@ export class StoryScene {
     this.clearTextAnimation=new PrefabAnimation(options.clearTextAnimation);
     this.infoAnimation=new PrefabAnimation(options.infoAnimation);
     this.body=new TmpTextBox(new TmpFontLibrary(options.tmpFonts),{fontName:'SystemFontOthers'});
-    this.audio=new AudioDirector({...options.manifest.audio,...Object.fromEntries(Object.entries(options.interactionData.assets).map(([key,asset])=>[key,asset.url]))});
+    this.audio=new AudioDirector(options.manifest.audio);
     this.scriptReactions=new ScriptReactionDirector(request=>this.audio.playReaction(request.key,request.gain),sound=>this.audio.stopCue(sound));
     this.costumeEffects=new InteractionEffects({definitions:this.costumeEffectDefinitions,getActorView:slot=>this.actors.getActorView(slot),getBonePosition:(slot,name)=>{
       const spine=this.actors.getActorView(slot)?.children.find(c=>c instanceof Spine) as Spine|undefined,bone=spine?.skeleton.findBone(name);

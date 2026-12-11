@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {AudioDirector,type AudioPort} from '../src/engine/audio.ts';
-import {InteractionAudio,reactionAudio,type InteractionData} from '../src/engine/interactions.ts';
+import {costumeReactionGroup,InteractionAudio,reactionAudio,type InteractionData} from '../src/engine/interactions.ts';
 class Sound extends EventTarget implements AudioPort {src='';volume=1;loop=false;currentTime=0;duration=3;paused=false;ended=false;play(){this.paused=false;return Promise.resolve();}pause(){this.paused=true;}}
 const context={heroUid:1,affinityLevel:5,reactionLevel:1};
 function fixture(){
@@ -58,4 +58,16 @@ test('ordinary native voice selection preserves row order and slot/affinity gate
  assert.equal(reactionAudio(f.data,context,'tickle','start').voice,'during');
  assert.equal(reactionAudio(f.data,{...context,affinityLevel:1},'smash','end').voice,undefined);
  assert.equal(reactionAudio(f.data,{...context,swapSlotOrder:1},'tickle','start').voice,undefined);
+});
+
+test('an equipped alternate unit uses its native skin reactions only for its own cast identity',()=>{
+ const {data}=fixture();
+ const rows=data.groups['11'].rows;
+ data.groups['11']=costumeReactionGroup(12101,11,rows);
+ const alternate={...context,heroUid:12101,skinUid:11};
+ assert.equal(reactionAudio(data,alternate,'tickle','start').voice,'start');
+ assert.equal(reactionAudio(data,{...alternate,heroUid:1},'tickle','start').voice,undefined);
+ assert.equal(reactionAudio(data,{...alternate,heroUid:12102},'tickle','start').voice,undefined);
+ data.groups['11']=costumeReactionGroup(12101,11,[...rows,{...rows[0],HeroUid:2}]);
+ assert.equal(reactionAudio(data,alternate,'tickle','start').voice,undefined);
 });

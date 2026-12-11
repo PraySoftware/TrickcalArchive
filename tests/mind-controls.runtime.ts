@@ -30,6 +30,10 @@ test('original allocator path resolves explicit asset and source Down_2/Normal/l
 
 class MemoryView extends Container {
   readonly nodes=new Map<string,Container>();
+  readonly protectedScales=new Set<string>();
+  protectTransform(path:string,axes:{scale?:boolean}|null){
+    if(axes?.scale)this.protectedScales.add(path);else this.protectedScales.delete(path);
+  }
   ticks=0;strings=0;
   samples:readonly AnimationSample[]=[];
   constructor(rootPath:string){super();for(const source of layout.nodes.filter(n=>n.path===rootPath||n.path.startsWith(rootPath+'/'))){const node=new Container();this.nodes.set(source.path,node);this.addChild(node);}}
@@ -40,7 +44,7 @@ class MemoryView extends Container {
   applySourceStrings(){this.strings++;}
   resize(){}
   tick(){this.ticks++;}
-  applyAnimation(samples:readonly AnimationSample[]){this.samples=samples;for(const node of this.nodes.values())node.scale.set(1);}
+  applyAnimation(samples:readonly AnimationSample[]){this.samples=samples;for(const [path,node] of this.nodes)if(!this.protectedScales.has(path))node.scale.set(1);}
   getDiagnostics(){return [];}
 }
 test('three source Prefab views bind owner pointer actions once, consume input, and resize safely',async t=>{
@@ -48,6 +52,7 @@ test('three source Prefab views bind owner pointer actions once, consume input, 
   t.mock.method(PrefabView,'create',async(_l:UILayout,_m:UIManifest,root:string)=>{const v=new MemoryView(root);views.push(v);return v as unknown as PrefabView;});
   const actions:string[]=[],controls=new MindControls({layout,manifest:{ui:{}},width:2560,height:1440,onAction:a=>actions.push(a)});
   await controls.load();controls.setState({canEnter:true,isMind:false});assert.equal(views.length,3);
+  assert.ok(views[0].protectedScales.has(MIND_PATHS.entryRoot));
   const entry=controls.getNode(MIND_PATHS.entry)!;assert.equal(entry.eventMode,'static');assert.equal(entry.interactiveChildren,false);
   let consumed=0;
   const event=(id:number)=>({pointerId:id,stopPropagation(){consumed++;},preventDefault(){},global:{x:0,y:0}} as unknown as FederatedPointerEvent);
@@ -67,7 +72,7 @@ test('destroy during asynchronous prefab load discards the resolved view',async 
 test('source legacy Icon motion preserves live button scale and restarts only on re-enable',async t=>{
   const views:MemoryView[]=[];
   t.mock.method(PrefabView,'create',async(_l:UILayout,_m:UIManifest,root:string)=>{const v=new MemoryView(root);views.push(v);return v as unknown as PrefabView;});
-  const clip=JSON.parse(readFileSync(new URL('../docs/evidence/mind-button-animation.json',import.meta.url),'utf8'));
+  const clip=JSON.parse(readFileSync(new URL('../public/data/mind-button-animation.json',import.meta.url),'utf8'));
   const controls=new MindControls({layout,manifest:{ui:{}},width:2560,height:1440,onAction:()=>{},revertAnimation:clip});
   await controls.load();controls.setState({canEnter:false,isMind:true});
   const target=controls.getNode(MIND_PATHS.revert)!;target.scale.set(.9,1.2);controls.tick(.1);

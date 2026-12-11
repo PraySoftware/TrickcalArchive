@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Container} from 'pixi.js';
 import {readFileSync} from 'node:fs';
-import {EffectLayer, resolveEmoticonCues, evaluateUnityCurve, sampleCartoonBoom, type CartoonBoomDefinition, type EmoticonPlayback, type EffectLayerOptions} from '../src/render/effects.ts';
+import {EffectLayer, resolveEmoticonCues, sampleCartoonBoom, type CartoonBoomDefinition, type EmoticonPlayback, type EffectLayerOptions} from '../src/render/effects.ts';
+import {sampleFilterParticles,type FilterDefinition} from '../src/render/filters.ts';
+import {asObject,evalCurveJson} from '../src/render/unity-particle/math.ts';
 
 const manifest={actors:{emoticon:{id:'emoticon',skeletonUrl:'/real.skel',atlasUrl:'/real.atlas'}}};
 const table={'95':{Uid:95,EmoticonType:'Sigh_R',EmoticonX:950,EmoticonY:150,EmoticonScale:0,EmoticonRotation:30,EmoticonFlip:true,EmoticonTime:0,EmoticonDelay:.25}};
@@ -87,26 +89,37 @@ test('missing rows and unknown effect resources produce explicit diagnostics',()
   assert.ok(diagnostics.some(d=>d.code==='unsupported-effect'&&d.uid===999));assert.equal(layer.children.length,0);layer.destroy();
 });
 
-const boom=JSON.parse(readFileSync(new URL('../public/data/effects/Cartoon_Boom_1.runtime.json',import.meta.url),'utf8')) as CartoonBoomDefinition;
+const boom=JSON.parse(readFileSync(new URL('../public/data/effects/Cartoon_Boom_1.runtime.json',import.meta.url),'utf8')) as CartoonBoomDefinition|FilterDefinition;
+
+function sampleBoom(seconds:number,seed=boom.seed){
+  return 'emitters' in boom?sampleFilterParticles({...boom,seed},seconds):sampleCartoonBoom(boom,seconds,seed);
+}
 
 test('source particle texture animation evaluates authored Hermite tangents rather than linear frames',()=>{
-  const curve=boom.particle.UVModule.frameOverTime;
-  assert.ok(Math.abs(evaluateUnityCurve(curve,.5)-.75*.9998999834060669)<1e-10);
-  const frame=sampleCartoonBoom(boom,.35);
-  assert.equal(frame.length,1);assert.equal(frame[0].frame,6);
-  assert.equal(frame[0].color,0xffffff);assert.equal(frame[0].alpha,1);
+  const particle='emitters' in boom?boom.emitters[0].particle:boom.particle;
+  const curve=asObject(particle.UVModule).frameOverTime;
+  assert.ok(Math.abs(evalCurveJson(curve,.5)-.75*.9998999834060669)<1e-10);
+  const frame=sampleBoom(.35);
+  assert.equal(frame.length,1);
+  const sprite=frame[0];
+  if('frame' in sprite)assert.equal(sprite.frame,6);
+  else assert.deepEqual(sprite.textureFrame,{x:0,y:2/3,width:1/3,height:1/3});
+  assert.equal(sprite.color,0xffffff);assert.equal(sprite.alpha,1);
 });
 
 test('source burst, lifetime, size curve and fade come from enabled particle modules',()=>{
-  const initial=sampleCartoonBoom(boom,0)[0];assert.equal(initial.size,8*.91546630859375*100);
-  const late=sampleCartoonBoom(boom,.525)[0];assert.ok(Math.abs(late.alpha-.5)<.0001);
-  assert.ok(late.size>initial.size);assert.deepEqual(sampleCartoonBoom(boom,.7),[]);
-  assert.deepEqual(sampleCartoonBoom(boom,-.1),[]);
+  const initial=sampleBoom(0),late=sampleBoom(.525);
+  assert.equal(initial.length,1);assert.equal(late.length,1);
+  const size=(p:(typeof initial)[number])=>'size' in p?p.size:p.width;
+  assert.equal(size(initial[0]),8*.91546630859375*100);
+  assert.ok(Math.abs(late[0].alpha-.5)<.0001);
+  assert.ok(size(late[0])>size(initial[0]));assert.deepEqual(sampleBoom(.7),[]);
+  assert.deepEqual(sampleBoom(-.1),[]);
 });
 
 test('particle evaluation is deterministic across seek order and explicit seed',()=>{
-  const a=sampleCartoonBoom(boom,.4,123);sampleCartoonBoom(boom,.1,999);
-  assert.deepEqual(sampleCartoonBoom(boom,.4,123),a);
+  const a=sampleBoom(.4,123);sampleBoom(.1,999);
+  assert.deepEqual(sampleBoom(.4,123),a);
 });
 
 test('Cartoon Boom is a supported timed resource with original row transform and event overrides',async()=>{

@@ -371,6 +371,15 @@ class Builder:
             if not source.is_file():
                 raise ValueError('Prepared UI dependency missing: ' + url)
             target.parent.mkdir(parents=True, exist_ok=True)
+            if rel == 'data/interactions.json':
+                interactions = read(source)
+                voices = self.base.get('audioLocales', {}).get('jpn', {})
+                keys = {r.get('audioKey') for g in interactions['groups'].values() for r in g['rows']}
+                localized = interactions.setdefault('audioLocales', {}).setdefault('jpn', {})
+                localized.update({key: voices[key] for key in sorted(keys - {None}) if key in voices})
+                write(target, interactions)
+                queue.extend(urls(interactions))
+                continue
             if not target.exists() or source.stat().st_size != target.stat().st_size or source.stat().st_mtime_ns > target.stat().st_mtime_ns:
                 shutil.copy2(source, target)
             if source.suffix == '.json':
