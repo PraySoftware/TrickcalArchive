@@ -1,12 +1,13 @@
 import './compat.ts';
 import {assetURL,rebaseAssetData} from './engine/asset-mount.ts';
 import {launchOptions} from './engine/launch-options.ts';
-import {Application} from 'pixi.js';
+import {Application,utils,type Container} from 'pixi.js';
 import {StoryPlayer,buildEpisode,eventPath,type ChapterData,type StorySnapshot} from './engine/story.ts';
 import {progressEndUid,dialogueProgress} from './engine/progress.ts';
 import {clearEpisodeBookmark,isCompletedProgress,markEpisodeCompleted,recordRecentEpisode,saveEpisodeBookmark} from './engine/bookmarks.ts';
 import {resolvePlayerName} from './engine/player-profile.ts';
 import {registerGlobalCache} from './engine/global-cache.ts';
+import {PerfPanelController,readPerfPanelEnabled} from './engine/perf-monitor.ts';
 import {AudioDirector} from './engine/audio.ts';
 import {dialogueVoiceKey} from './engine/dialogue-voice.ts';
 import {nativeChannelGains} from './engine/audio-mix.ts';
@@ -47,6 +48,9 @@ const stageOrigin=monitorParent(params);
 const launch=launchOptions(params);
 const fontStyle=document.createElement('style');fontStyle.textContent="@font-face{font-family:'KN Bobohei';src:url('"+assetURL('/media/fonts/KNBobohei-Bold.ttf')+"')}";document.head.append(fontStyle);
 let app:Application,scene:StoryScene,player:StoryPlayer,popups:StoryPopupLayer;
+let perfPanel:PerfPanelController|undefined;
+let episodeLoadStartedAt=performance.now();
+let episodeLoadMs=0;
 let movieSkipRequest:{scene:StoryScene;token:number}|undefined;
 let uiAudio:AudioDirector;
 let loadingScreen:LoadingScreen;
@@ -259,7 +263,7 @@ function showPopup(name:PopupName,model:PopupModel={}){
   const card=name==='next'?nextEpisode():episode;
   void popups.show(name,{episodeTitle:episode.title,summary:episode.summary,chapterNumber:chapterLabel+' - '+episodeLabel,chapterTitle:chapter.title,chapterLabel,episodeLabel:chapterLabel+' - '+episodeLabel,
     episodeCard:card?{title:card.title,number:card.order??chapter.episodes.indexOf(card)+1,displayState:'opened-no-reward'}:undefined,
-    hasNext:Boolean(nextEpisode()),speed,changeSpeed,volumes,automaticChoice,languages:{...languages.value},availableLanguages:replayChapter(catalog,episodeId).episodes.find(e=>e.uid===episodeId)?.languages,
+    hasNext:Boolean(nextEpisode()),speed,changeSpeed,volumes,automaticChoice,perfPanelEnabled:perfPanel?.isEnabled()??readPerfPanelEnabled(),languages:{...languages.value},availableLanguages:replayChapter(catalog,episodeId).episodes.find(e=>e.uid===episodeId)?.languages,
     speedOptions:[{value:2/3,label:'慢'},{value:1,label:'中'},{value:2,label:'快'}],changeSpeedOptions:[{value:2,label:'很慢'},{value:1.5,label:'慢'},{value:1,label:'中'},{value:.5,label:'快'},{value:.1,label:'很快'}],...model}).then(()=>{if(name==='settings'&&popups.isOpen())void loadCurrentCostumes();}).catch(fail);
 }
 function popupAction(name:PopupAction,value?:unknown){
@@ -278,6 +282,11 @@ function popupAction(name:PopupAction,value?:unknown){
   else if(name==='speed'){speed=Number(value);player.setSpeed(speed);}
   else if(name==='changeSpeed'){changeSpeed=Number(value);player.setAutoDelay(changeSpeed);}
   else if(name==='mode'){automaticChoice=Boolean(value);}
+  else if(name==='perfPanel'){
+    const enabled=Boolean(value);
+    perfPanel?.setEnabled(enabled,true);
+    try{if(window.parent&&window.parent!==window)window.parent.postMessage({type:'trickcal-perf-panel',enabled},location.origin);}catch{/* ignore */}
+  }
   else if(name==='volume'){Object.assign(volumes,value);applyAudioVolumes();}
   else if(name==='language')void changeLanguage(value as Parameters<typeof changeLanguage>[0]);
   else if(name==='costume')void changeCostume(value as Parameters<typeof changeCostume>[0]);
@@ -302,7 +311,7 @@ function action(name:string,value?:unknown){
   else if(name==='error')fail(value);
 }
 async function loadEpisode(uid:number){
-  if(loading)return;loading=true;retryOperation=()=>loadEpisode(uid);loadingScreen.begin(languages.value.ui);
+  if(loading)return;loading=true;episodeLoadStartedAt=performance.now();retryOperation=()=>loadEpisode(uid);loadingScreen.begin(languages.value.ui);
   player?.setPaused(true);scene?.setBlocked(true);scene?.audio.stop();
   try{
     const chapter=replayChapter(catalog,uid);
@@ -347,6 +356,7 @@ async function loadEpisode(uid:number){
       else player.seek(eventUid,startRoute?.prior.at(-1)?.event.Uid);
     }
     await scene.whenReady();
+    episodeLoadMs=Math.round(performance.now()-episodeLoadStartedAt);
     if(startRoute)scene.audio.seekMonitor(0,startRoute.musicBase);
     if(!stageOrigin&&!manualClock){
       recordRecentEpisode(uid);
@@ -481,7 +491,45 @@ async function bootData(loadingTask:Promise<void>=Promise.resolve()){
     if(['Space','Enter','ArrowRight'].includes(e.code)){e.preventDefault();if(!scene.controls.isMenuOpen())player.advance();}
   });
   await loadEpisode(episodeId);
-  Object.assign(window,{storyteller:{get player(){return player;},get scene(){return scene;},get app(){return app;},get uiAudio(){return uiAudio;},get popups(){return popups;},loadEpisode,changeLanguage,snapshot:()=>player.snapshot(),diagnostics:()=>({...scene.getDiagnostics(),loading:loadingScreen.snapshot(),preparedFiles:[...preparedFiles],languages:{...languages.value},popups:popups.getDiagnostics(),history:historyDiagnostics,uiAudio:uiAudio.diagnostics,uiSounds:[...uiSounds]}),seek:(uid:number)=>{if(!loading)player.seek(uid);},tick:(seconds:number)=>{manualClock=true;if(!loading){scene.tick(seconds);scene.tickUI(seconds);scene.controls.tick(seconds);popups.tick(seconds);}app.render();},setManual:(value:boolean)=>manualClock=value,catalog}});
+  const countDisplayObjects=(root:Container|undefined):number=>{
+    if(!root)return 0;
+    let total=0;
+    const stack:{node:Container;depth:number}[]=[{node:root,depth:0}];
+    while(stack.length){
+      const cur=stack.pop()!;total++;
+      if(cur.depth>=12||!cur.node.children)continue;
+      for(const ch of cur.node.children)stack.push({node:ch as Container,depth:cur.depth+1});
+    }
+    return total;
+  };
+  if(!stageOrigin){
+    perfPanel=new PerfPanelController({
+      lang:languages.value.ui,
+      provider:()=>{
+        const diag=scene?.getDiagnostics();
+        const snap=player?.snapshot();
+        return {
+          mode:'player',
+          sceneObjects:countDisplayObjects(app?.stage),
+          textures:Object.keys(utils.TextureCache).length,
+          actors:Array.isArray(diag?.actors)?diag.actors.length:0,
+          loadMs:episodeLoadMs,
+          locationLabel:snap?.event?`EP ${episodeId} · EV ${snap.event.Uid}`:`EP ${episodeId}`,
+        };
+      },
+      onToggle:enabled=>{
+        try{if(window.parent&&window.parent!==window)window.parent.postMessage({type:'trickcal-perf-panel',enabled},location.origin);}catch{/* ignore */}
+      },
+    });
+    window.addEventListener('message',ev=>{
+      if(ev.origin!==location.origin||!ev.data||typeof ev.data!=='object')return;
+      const msg=ev.data as {type?:string;enabled?:boolean};
+      if(msg.type==='trickcal-perf-panel'&&typeof msg.enabled==='boolean'){
+        perfPanel?.setEnabled(msg.enabled,false);
+      }
+    });
+  }
+  Object.assign(window,{storyteller:{get player(){return player;},get scene(){return scene;},get app(){return app;},get uiAudio(){return uiAudio;},get popups(){return popups;},get perfPanel(){return perfPanel;},loadEpisode,changeLanguage,snapshot:()=>player.snapshot(),diagnostics:()=>({...scene.getDiagnostics(),loading:loadingScreen.snapshot(),preparedFiles:[...preparedFiles],languages:{...languages.value},popups:popups.getDiagnostics(),history:historyDiagnostics,uiAudio:uiAudio.diagnostics,uiSounds:[...uiSounds]}),seek:(uid:number)=>{if(!loading)player.seek(uid);},tick:(seconds:number)=>{manualClock=true;if(!loading){scene.tick(seconds);scene.tickUI(seconds);scene.controls.tick(seconds);popups.tick(seconds);}app.render();},setManual:(value:boolean)=>manualClock=value,catalog}});
   if(stageOrigin)stageTransport=installStageMonitor(stageOrigin,{app,scene,player,manifest,setManual:value=>{manualClock=value;},closePopup:()=>closePopup(true)});
 }
 function fail(error:unknown){console.error(error);if(loadingScreen){status.hidden=true;loadingScreen.fail(error);}else{status.hidden=false;status.textContent=`载入失败：${error instanceof Error?error.message:String(error)}`;}}

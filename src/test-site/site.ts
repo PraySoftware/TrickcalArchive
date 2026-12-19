@@ -1,18 +1,10 @@
 import '../compat.ts';
 import './site.css';
-import {
-  textLanguages,
-  voiceLanguages,
-  LanguageSettings,
-  LANGUAGE_STORAGE_KEY,
-  type LanguagePreferences,
-  type TextLanguage,
-} from '../engine/languages.ts';
+import {LANGUAGE_STORAGE_KEY, LanguageSettings, type LanguagePreferences, type TextLanguage, type VoiceLanguage} from '../engine/languages.ts';
 import {
   clearEpisodeBookmark,
-  clearRecentEpisodes,
-  formatBookmarkPercent,
   getEpisodeBookmark,
+  markEpisodeCompleted,
   readBookmarks,
   readRecentEpisodes,
   readWatchedEpisodes,
@@ -20,437 +12,418 @@ import {
   type EpisodeBookmark,
 } from '../engine/bookmarks.ts';
 import {
+  MAX_PLAYER_NAME_LENGTH,
   defaultPlayerName,
   hasPromptedPlayerName,
   markPlayerNamePrompted,
-  MAX_PLAYER_NAME_LENGTH,
   readStoredPlayerName,
   resolvePlayerName,
   sanitizePlayerName,
   savePlayerName,
 } from '../engine/player-profile.ts';
+import {clearGlobalCaches, getGlobalCacheStats, registerGlobalCache} from '../engine/global-cache.ts';
+import {PerfPanelController, perfCopy, readPerfPanelEnabled} from '../engine/perf-monitor.ts';
+import {TheaterAudio} from './theater-audio.ts';
+import type {TheaterSpineHandle} from './theater-spine.ts';
 import {
-  clearGlobalCaches,
-  getGlobalCacheStats,
-  registerGlobalCache,
-} from '../engine/global-cache.ts';
-import {
+  FRONTIER_SECTION_CATEGORIES,
+  HERO_SECTION_CATEGORIES,
+  REPLAY_SECTION_CATEGORIES,
   adjacentEpisodes,
   browserPreferences,
   buildDirectoryModel,
   categoryDisplayTitle,
-  episodeSecondaryTitle,
   episodeTitle,
+  matchesSearch,
   playerURL,
   sanitizeDisplayText,
   selectPlayback,
   storyDirectoryEpisodes,
-  voiceAvailability,
+  theaterSectionForCategory,
   type CategoryGroup,
   type ChapterGroup,
+  type HeroPersonality,
   type SiteCatalog,
   type SiteEpisode,
+  type StoryUiChapterMeta,
+  type StoryUiManifest,
+  type TheaterSection,
 } from './model.ts';
 
-const STATE_STORAGE_KEY = 'trickcal.story-directory.view.v1';
-const SEARCH_PAGE_SIZE = 80;
-
+const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
 const root = document.querySelector<HTMLDivElement>('#site')!;
-const base = import.meta.env.BASE_URL;
-void registerGlobalCache(base);
+
+function mediaUrl(rel: string | null | undefined): string {
+  if (!rel) return '';
+  if (/^https?:\/\//.test(rel)) return rel;
+  if (rel.startsWith(base)) return rel;
+  return base + rel.replace(/^\/+/, '');
+}
+
+const PERSONALITIES: readonly {id: HeroPersonality; color: string; labels: Record<TextLanguage, string>}[] = [
+  {id: 'Naive', color: '#79d668', labels: {'zh-CN': '纯真', 'zh-TW': '純真', en: 'Naive', ja: '純粋'}},
+  {id: 'Cool', color: '#6ec4ff', labels: {'zh-CN': '冷静', 'zh-TW': '冷靜', en: 'Cool', ja: '冷静'}},
+  {id: 'Mad', color: '#ff7d7d', labels: {'zh-CN': '狂乱', 'zh-TW': '狂亂', en: 'Mad', ja: '狂気'}},
+  {id: 'Jolly', color: '#ffe066', labels: {'zh-CN': '活泼', 'zh-TW': '活潑', en: 'Jolly', ja: '活発'}},
+  {id: 'Gloomy', color: '#be95ff', labels: {'zh-CN': '忧郁', 'zh-TW': '憂鬱', en: 'Gloomy', ja: '憂鬱'}},
+  {id: 'Resonance', color: '#ffa8e2', labels: {'zh-CN': '共鸣', 'zh-TW': '共鳴', en: 'Resonance', ja: '共鳴'}},
+];
+
+const TEXT_LANGS: readonly {code: TextLanguage; label: string}[] = [
+  {code: 'zh-CN', label: '简体中文'},
+  {code: 'zh-TW', label: '繁體中文'},
+  {code: 'en', label: 'English'},
+  {code: 'ja', label: '日本語'},
+];
+
+const VOICE_LANGS: readonly {code: VoiceLanguage; label: string}[] = [
+  {code: 'kor', label: '한국어'},
+  {code: 'jpn', label: '日本語'},
+];
 
 interface CopyPack {
-  title: string;
-  subtitle: string;
-  search: string;
-  searchClear: string;
-  searchScopeAll: string;
-  searchScopeCategory: string;
-  searchSummary: (n: number, query: string) => string;
-  searchLoadMore: (remaining: number) => string;
-  chapterFilter: string;
-  chaptersHeading: string;
-  charactersHeading: string;
-  chapterCount: (n: number) => string;
-  episodeCount: (n: number) => string;
-  totalBadge: (n: number) => string;
-  watchedProgress: (done: number, total: number) => string;
-  watchedTag: string;
-  inProgressTag: (pct: number) => string;
-  playFromStart: string;
-  continueEpisode: (n: number) => string;
-  continueEpisodeProgress: (n: number, pct: number) => string;
-  recentHeading: string;
-  clearRecent: string;
-  chapterLabel: (n: number) => string;
-  prevEpisode: string;
-  nextEpisode: string;
-  prevChapter: string;
-  nextChapter: string;
+  theaterName: string;
   back: string;
-  full: string;
-  exitFull: string;
-  empty: string;
-  emptyChapterFilter: string;
+  search: string;
+  settings: string;
   loading: string;
-  ui: string;
-  story: string;
-  voice: string;
-  voiceJpnOnly: string;
-  voiceKorOnly: string;
-  fail: string;
-  retry: string;
-  resumeTitle: string;
-  resumeProgress: (pct: number) => string;
-  resumeContinue: string;
-  resumeRestart: string;
-  resumeCancel: string;
-  profileBtnTitle: string;
-  profileWelcomeEyebrow: string;
-  profileWelcomeTitle: string;
-  profileEditTitle: string;
-  profileNameLabel: string;
-  profileNamePlaceholder: string;
-  profileNameHint: string;
-  profileSaveEnter: string;
-  profileSave: string;
-  profileSkipDefault: (def: string) => string;
-  cacheSectionTitle: string;
-  cacheLoading: string;
-  cacheSummary: (entries: number, media: number, data: number, mb: string | null) => string;
-  cacheUnsupported: string;
+  portraitTitle: string;
+  portraitDesc: string;
+  lobbyDoorRerun: string;
+  lobbyDoorRerunSub: string;
+  lobbyDoorFrontier: string;
+  lobbyDoorFrontierSub: string;
+  lobbyBtnMain: string;
+  lobbyBtnHero: string;
+  lobbyBtnFrontier: string;
+  lobbyBtnReplay: string;
+  boothEyebrow: string;
+  boothWelcome: (eps: number) => string;
+  boothRecent: (chapter: string, ep: string) => string;
+  boothContinueBtn: string;
+  seasonLabel: (n: number) => string;
+  bonusBadge: string;
+  allPersonalities: string;
+  elflixTag: string;
+  enterWatch: string;
+  screeningList: string;
+  episodeOrder: (n: number) => string;
+  statusWatched: string;
+  statusResume: (pct: number) => string;
+  statusPlay: string;
+  chaptersCount: (n: number) => string;
+  episodesCount: (n: number) => string;
+  // Replay toolbar
+  backToTheater: string;
+  prevEp: string;
+  nextEp: string;
+  fullscreen: string;
+  exitFullscreen: string;
+  // Popups
+  welcomeTitle: string;
+  nameLabel: string;
+  namePlaceholder: string;
+  nameHint: string;
+  saveEnter: string;
+  skipDefault: (def: string) => string;
+  save: string;
+  cancel: string;
+  settingsTitle: string;
+  tabGeneral: string;
+  tabLangCache: string;
+  uiLangLabel: string;
+  storyLangLabel: string;
+  voiceLangLabel: string;
+  cacheTitle: string;
   cacheClear: string;
   cacheCleared: string;
+  cacheLoading: string;
+  cacheUnsupported: string;
+  cacheSummary: (total: number, media: number, data: number, mb: string | null) => string;
+  resumeTitle: string;
+  resumeBody: (pct: number, snippet: string) => string;
+  resumeContinue: string;
+  resumeRestart: string;
+  searchTitle: string;
+  searchPlaceholder: string;
+  searchEmpty: string;
+  searchHint: (total: number) => string;
 }
 
-const copy: Record<TextLanguage, CopyPack> = {
-  'zh-CN': {
-    title: '剧情目录',
-    subtitle: 'Trickcal Story Archive',
-    search: '搜索剧情、章节、角色或 UID…',
-    searchClear: '清除搜索',
-    searchScopeAll: '全部分类',
-    searchScopeCategory: '当前分类',
-    searchSummary: (n, q) => `搜索“${q}” · 共 ${n} 条结果`,
-    searchLoadMore: n => `显示更多结果（剩余 ${n} 条）`,
-    chapterFilter: '筛选章节或角色…',
-    chaptersHeading: '章节列表',
-    charactersHeading: '使徒列表',
-    chapterCount: n => `${n} 组`,
-    episodeCount: n => `${n} 话`,
-    totalBadge: n => `共 ${n} 话`,
-    watchedProgress: (done, total) => `已看 ${done} / ${total}`,
-    watchedTag: '已看',
-    inProgressTag: pct => `观看至 ${pct}%`,
-    playFromStart: '从第 1 话播放',
-    continueEpisode: n => `继续第 ${n} 话`,
-    continueEpisodeProgress: (n, pct) => `续看第 ${n} 话 · ${pct}%`,
-    recentHeading: '最近观看',
-    clearRecent: '清空',
-    chapterLabel: n => `第 ${n} 章`,
-    prevEpisode: '上一话',
-    nextEpisode: '下一话',
-    prevChapter: '上一章',
-    nextChapter: '下一章',
-    back: '返回目录',
-    full: '全屏',
-    exitFull: '退出全屏',
-    empty: '没有符合条件的剧情',
-    emptyChapterFilter: '没有匹配的章节或角色',
-    loading: '正在读取已检查的剧情…',
-    ui: '界面',
-    story: '剧情',
-    voice: '语音',
-    voiceJpnOnly: '仅日配',
-    voiceKorOnly: '仅韩配',
-    fail: '无法读取剧情目录，请检查部署资源。',
-    retry: '重试',
-    resumeTitle: '继续上次进度？',
-    resumeProgress: pct => `上次观看至约 ${pct}%`,
-    resumeContinue: '继续观看',
-    resumeRestart: '从头观看',
-    resumeCancel: '取消',
-    profileBtnTitle: '设置教主名字与全局缓存',
-    profileWelcomeEyebrow: '首次访问',
-    profileWelcomeTitle: '设置你的教主名字',
-    profileEditTitle: '教主称呼与全局缓存',
-    profileNameLabel: '玩家称呼（用于剧情对话与 {Player}）',
-    profileNamePlaceholder: '例如：教主',
-    profileNameHint: '留空将使用默认称呼“教主”，之后随时可在顶部修改。',
-    profileSaveEnter: '保存并进入',
-    profileSave: '保存设置',
-    profileSkipDefault: def => `暂用默认（${def}）`,
-    cacheSectionTitle: '全局跨页资源缓存',
-    cacheLoading: '正在统计已缓存资源…',
-    cacheSummary: (n, m, d, mb) => `已缓存 ${n} 项资源（媒体 ${m} · 数据 ${d}${mb ? ` · 约 ${mb} MB` : ''}），跨话/刷新自动复用`,
-    cacheUnsupported: '当前浏览器环境不支持 CacheStorage 离线缓存。',
-    cacheClear: '清除缓存',
-    cacheCleared: '缓存已清空，下次进入剧情将重新缓存。',
-  },
-  'zh-TW': {
-    title: '劇情目錄',
-    subtitle: 'Trickcal Story Archive',
-    search: '搜尋劇情、章節、角色或 UID…',
-    searchClear: '清除搜尋',
-    searchScopeAll: '全部分類',
-    searchScopeCategory: '目前分類',
-    searchSummary: (n, q) => `搜尋「${q}」 · 共 ${n} 筆結果`,
-    searchLoadMore: n => `顯示更多結果（剩餘 ${n} 筆）`,
-    chapterFilter: '篩選章節或角色…',
-    chaptersHeading: '章節列表',
-    charactersHeading: '使徒列表',
-    chapterCount: n => `${n} 組`,
-    episodeCount: n => `${n} 話`,
-    totalBadge: n => `共 ${n} 話`,
-    watchedProgress: (done, total) => `已看 ${done} / ${total}`,
-    watchedTag: '已看',
-    inProgressTag: pct => `觀看至 ${pct}%`,
-    playFromStart: '從第 1 話播放',
-    continueEpisode: n => `繼續第 ${n} 話`,
-    continueEpisodeProgress: (n, pct) => `續看第 ${n} 話 · ${pct}%`,
-    recentHeading: '最近觀看',
-    clearRecent: '清空',
-    chapterLabel: n => `第 ${n} 章`,
-    prevEpisode: '上一話',
-    nextEpisode: '下一話',
-    prevChapter: '上一章',
-    nextChapter: '下一章',
-    back: '返回目錄',
-    full: '全螢幕',
-    exitFull: '退出全螢幕',
-    empty: '沒有符合條件的劇情',
-    emptyChapterFilter: '沒有符合的章節或角色',
-    loading: '正在讀取已檢查的劇情…',
-    ui: '介面',
-    story: '劇情',
-    voice: '語音',
-    voiceJpnOnly: '僅日配',
-    voiceKorOnly: '僅韓配',
-    fail: '無法讀取劇情目錄，請檢查部署資源。',
-    retry: '重試',
-    resumeTitle: '繼續上次進度？',
-    resumeProgress: pct => `上次觀看至約 ${pct}%`,
-    resumeContinue: '繼續觀看',
-    resumeRestart: '從頭觀看',
-    resumeCancel: '取消',
-    profileBtnTitle: '設定教主名字與全域快取',
-    profileWelcomeEyebrow: '首次造訪',
-    profileWelcomeTitle: '設定你的教主名字',
-    profileEditTitle: '教主稱呼與全域快取',
-    profileNameLabel: '玩家稱呼（用於劇情對話與 {Player}）',
-    profileNamePlaceholder: '例如：教主',
-    profileNameHint: '留空將使用預設稱呼「教主」，之後隨時可在頂部修改。',
-    profileSaveEnter: '儲存並進入',
-    profileSave: '儲存設定',
-    profileSkipDefault: def => `暫用預設（${def}）`,
-    cacheSectionTitle: '全域跨頁資源快取',
-    cacheLoading: '正在統計已快取資源…',
-    cacheSummary: (n, m, d, mb) => `已快取 ${n} 項資源（媒體 ${m} · 資料 ${d}${mb ? ` · 約 ${mb} MB` : ''}），跨話/重新整理自動複用`,
-    cacheUnsupported: '目前瀏覽器環境不支援 CacheStorage 快取。',
-    cacheClear: '清除快取',
-    cacheCleared: '快取已清空，下次進入劇情將重新快取。',
-  },
-  en: {
-    title: 'Story Archive',
-    subtitle: 'Trickcal Storyteller',
-    search: 'Search title, chapter, hero, or UID…',
-    searchClear: 'Clear search',
-    searchScopeAll: 'All categories',
-    searchScopeCategory: 'This category',
-    searchSummary: (n, q) => `${n} results for "${q}"`,
-    searchLoadMore: n => `Show more (${n} remaining)`,
-    chapterFilter: 'Filter chapters or heroes…',
-    chaptersHeading: 'Chapters',
-    charactersHeading: 'Apostles',
-    chapterCount: n => `${n}`,
-    episodeCount: n => `${n} ep${n === 1 ? '' : 's'}`,
-    totalBadge: n => `${n} episodes`,
-    watchedProgress: (done, total) => `${done} / ${total} watched`,
-    watchedTag: 'Watched',
-    inProgressTag: pct => `In progress · ${pct}%`,
-    playFromStart: 'Play from Ep. 1',
-    continueEpisode: n => `Continue Ep. ${n}`,
-    continueEpisodeProgress: (n, pct) => `Resume Ep. ${n} · ${pct}%`,
-    recentHeading: 'Recently watched',
-    clearRecent: 'Clear',
-    chapterLabel: n => `Chapter ${n}`,
-    prevEpisode: 'Prev',
-    nextEpisode: 'Next',
-    prevChapter: 'Prev chapter',
-    nextChapter: 'Next chapter',
-    back: 'Directory',
-    full: 'Fullscreen',
-    exitFull: 'Exit fullscreen',
-    empty: 'No matching stories',
-    emptyChapterFilter: 'No matching chapters',
-    loading: 'Loading checked stories…',
-    ui: 'UI',
-    story: 'Text',
-    voice: 'Voice',
-    voiceJpnOnly: 'JP voice only',
-    voiceKorOnly: 'KR voice only',
-    fail: 'Could not load the story catalog. Check the deployed resource pack.',
-    retry: 'Retry',
-    resumeTitle: 'Resume playback?',
-    resumeProgress: pct => `Last watched to ~${pct}%`,
-    resumeContinue: 'Resume',
-    resumeRestart: 'Start from beginning',
-    resumeCancel: 'Cancel',
-    profileBtnTitle: 'Player name & global cache',
-    profileWelcomeEyebrow: 'Welcome',
-    profileWelcomeTitle: 'Set your player name',
-    profileEditTitle: 'Player Name & Cache',
-    profileNameLabel: 'Display name in story dialogue ({Player})',
-    profileNamePlaceholder: 'e.g. Master',
-    profileNameHint: 'Leave blank to use the default name. You can change this anytime from the top bar.',
-    profileSaveEnter: 'Save & continue',
-    profileSave: 'Save',
-    profileSkipDefault: def => `Use default (${def})`,
-    cacheSectionTitle: 'Global cross-page cache',
-    cacheLoading: 'Inspecting cached assets…',
-    cacheSummary: (n, m, d, mb) => `${n} cached items (${m} media · ${d} data${mb ? ` · ~${mb} MB` : ''}) reused across episodes`,
-    cacheUnsupported: 'Persistent CacheStorage is unavailable in this browser context.',
-    cacheClear: 'Clear cache',
-    cacheCleared: 'Cache cleared. Assets will be re-cached on next playback.',
-  },
-  ja: {
-    title: 'ストーリー一覧',
-    subtitle: 'Trickcal Story Archive',
-    search: 'タイトル・章・使徒・UIDを検索…',
-    searchClear: '検索をクリア',
-    searchScopeAll: 'すべて',
-    searchScopeCategory: '現在のカテゴリ',
-    searchSummary: (n, q) => `「${q}」の検索結果 · ${n} 件`,
-    searchLoadMore: n => `さらに表示（残り ${n} 件）`,
-    chapterFilter: '章・使徒を絞り込み…',
-    chaptersHeading: 'チャプター',
-    charactersHeading: '使徒一覧',
-    chapterCount: n => `${n} 件`,
-    episodeCount: n => `${n} 話`,
-    totalBadge: n => `全 ${n} 話`,
-    watchedProgress: (done, total) => `視聴済み ${done} / ${total}`,
-    watchedTag: '視聴済み',
-    inProgressTag: pct => `途中 ${pct}%`,
-    playFromStart: '第 1 話から再生',
-    continueEpisode: n => `第 ${n} 話から続ける`,
-    continueEpisodeProgress: (n, pct) => `第 ${n} 話の続き · ${pct}%`,
-    recentHeading: '最近見たストーリー',
-    clearRecent: '履歴を消去',
-    chapterLabel: n => `第 ${n} 章`,
-    prevEpisode: '前の話',
-    nextEpisode: '次の話',
-    prevChapter: '前の章',
-    nextChapter: '次の章',
-    back: '一覧に戻る',
-    full: '全画面',
-    exitFull: '全画面終了',
-    empty: '該当するストーリーはありません',
-    emptyChapterFilter: '一致する章・使徒がありません',
-    loading: '確認済みストーリーを読み込み中…',
-    ui: '表示',
-    story: '本文',
-    voice: '音声',
-    voiceJpnOnly: '日本語音声のみ',
-    voiceKorOnly: '韓国語音声のみ',
-    fail: '一覧を読み込めません。配信データを確認してください。',
-    retry: '再試行',
-    resumeTitle: '前回の続きから再生しますか？',
-    resumeProgress: pct => `前回の進捗：約 ${pct}%`,
-    resumeContinue: '続きから見る',
-    resumeRestart: '最初から見る',
-    resumeCancel: 'キャンセル',
-    profileBtnTitle: '教主名の設定とグローバルキャッシュ',
-    profileWelcomeEyebrow: '初回設定',
-    profileWelcomeTitle: 'プレイヤー名を設定',
-    profileEditTitle: 'プレイヤー名とキャッシュ',
-    profileNameLabel: 'ストーリー内で表示される名前（{Player}）',
-    profileNamePlaceholder: '例：教主',
-    profileNameHint: '空欄の場合はデフォルト名を使用します。上部バーからいつでも変更できます。',
-    profileSaveEnter: '保存して進む',
-    profileSave: '保存',
-    profileSkipDefault: def => `デフォルトを使う（${def}）`,
-    cacheSectionTitle: 'グローバルキャッシュ',
-    cacheLoading: 'キャッシュを集計中…',
-    cacheSummary: (n, m, d, mb) => `${n} 件キャッシュ済み（メディア ${m} · データ ${d}${mb ? ` · 約 ${mb} MB` : ''}）`,
-    cacheUnsupported: 'この環境では CacheStorage を利用できません。',
-    cacheClear: 'キャッシュを消去',
-    cacheCleared: 'キャッシュを消去しました。',
-  },
-};
-
-let catalog: SiteCatalog | undefined;
-let categories: CategoryGroup[] = [];
-let episodeByUid = new Map<number, SiteEpisode>();
-let searchIndex = new Map<number, string>();
-let modelUiLang: TextLanguage | null = null;
-let activeCategoryId: number | null = null;
-const selectedChapterByCategory = new Map<number, string>();
-let chapterFilterText = '';
-let searchScope: 'all' | 'category' = 'all';
-let recentUids: number[] = readRecentEpisodes();
-let watchedUids: Set<number> = readWatchedEpisodes();
-let bookmarks: Map<number, EpisodeBookmark> = readBookmarks();
-
-let frame: HTMLIFrameElement | undefined;
-let currentEpisodeUid: number | null = null;
-let lastFocusHref: string | null = null;
-let fullBtnRef: HTMLButtonElement | undefined;
-let toolbarBarRef: HTMLElement | undefined;
-let activeModal: HTMLElement | undefined;
-let searchDebounceTimer: number | undefined;
-let railFilterTimer: number | undefined;
-
-let prefs: LanguagePreferences;
-try {
-  const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY);
-  prefs = stored ? new LanguageSettings(stored).value : browserPreferences(navigator.languages);
-} catch {
-  prefs = browserPreferences(navigator.languages);
-}
-
-restoreViewState();
-
-function writeStorage(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore private-mode storage quota errors.
-  }
-}
-
-function syncProgressFromStorage() {
-  watchedUids = readWatchedEpisodes();
-  recentUids = readRecentEpisodes();
-  bookmarks = readBookmarks();
-}
-
-function restoreViewState() {
-  try {
-    const raw = sessionStorage.getItem(STATE_STORAGE_KEY);
-    if (!raw) return;
-    const data = JSON.parse(raw);
-    if (typeof data?.category === 'number') activeCategoryId = data.category;
-    if (data?.chapters && typeof data.chapters === 'object') {
-      for (const [k, v] of Object.entries(data.chapters)) {
-        if (typeof v === 'string') selectedChapterByCategory.set(Number(k), v);
-      }
-    }
-  } catch {
-    // Ignore malformed state.
-  }
-}
-
-function persistViewState() {
-  try {
-    sessionStorage.setItem(
-      STATE_STORAGE_KEY,
-      JSON.stringify({
-        category: activeCategoryId,
-        chapters: Object.fromEntries(selectedChapterByCategory),
-      }),
-    );
-  } catch {
-    // Ignore storage errors.
+function copy(lang: TextLanguage): CopyPack {
+  switch (lang) {
+    case 'zh-TW':
+      return {
+        theaterName: '艾利亞斯劇場',
+        back: '返回',
+        search: '搜尋',
+        settings: '設定',
+        loading: '正在準備艾利亞斯劇場…',
+        portraitTitle: '請橫向旋轉裝置',
+        portraitDesc: '艾利亞斯劇場與原版遊戲一致，僅支援橫屏瀏覽與播放，請將裝置轉為橫向。',
+        lobbyDoorRerun: '主題劇場',
+        lobbyDoorRerunSub: 'ELFLIX 重映中',
+        lobbyDoorFrontier: '邊疆與次元',
+        lobbyDoorFrontierSub: '特別上映廳',
+        lobbyBtnMain: '主線劇情',
+        lobbyBtnHero: '使徒劇情',
+        lobbyBtnFrontier: '邊疆劇場',
+        lobbyBtnReplay: '劇情回放',
+        boothEyebrow: '售票亭播報',
+        boothWelcome: n => `歡迎光臨艾利亞斯劇場！今日共上映 ${n} 話精彩劇情。`,
+        boothRecent: (ch, ep) => `上次觀看到《${ch}》· ${ep}，要繼續入場嗎？`,
+        boothContinueBtn: '繼續觀看',
+        seasonLabel: n => `第 ${n} 季`,
+        bonusBadge: '番外',
+        allPersonalities: '全部性格',
+        elflixTag: 'ELFLIX 主題劇院',
+        enterWatch: '入場觀看',
+        screeningList: '上映列表',
+        episodeOrder: n => `第 ${n} 話`,
+        statusWatched: '已看完 ✓',
+        statusResume: pct => `續看 ${pct}%`,
+        statusPlay: '入場觀看',
+        chaptersCount: n => `${n} 章`,
+        episodesCount: n => `${n} 話`,
+        backToTheater: '返回劇場',
+        prevEp: '上一話',
+        nextEp: '下一話',
+        fullscreen: '全螢幕',
+        exitFullscreen: '退出全螢幕',
+        welcomeTitle: '設定你的教主名字',
+        nameLabel: '教主稱呼',
+        namePlaceholder: '輸入你的名字（留空預設為「教主」）',
+        nameHint: '劇情台詞、名牌與對話紀錄中的玩家名稱都將自動替換，隨時可在設定修改。',
+        saveEnter: '保存並進入劇場',
+        skipDefault: d => `暫用「${d}」`,
+        save: '保存',
+        cancel: '取消',
+        settingsTitle: '劇場設定',
+        tabGeneral: '基本與效能',
+        tabLangCache: '語言與快取',
+        uiLangLabel: '介面語言',
+        storyLangLabel: '劇情字幕語言',
+        voiceLangLabel: '角色配音語言',
+        cacheTitle: '全域跨頁資源快取',
+        cacheClear: '清空快取',
+        cacheCleared: '快取已清空，下次進入劇情將重新建立快取。',
+        cacheLoading: '正在統計快取…',
+        cacheUnsupported: '目前瀏覽器不支援全域快取。',
+        cacheSummary: (t, m, d, mb) =>
+          t > 0 ? `已快取 ${t} 項資源（媒體 ${m} · 資料 ${d}${mb ? ` · 約 ${mb} MB` : ''}），跨話自動複用` : '尚無快取資源，觀看劇情後會自動快取。',
+        resumeTitle: '發現上次觀看進度',
+        resumeBody: (pct, s) => `上次觀看到約 ${pct}%${s ? `：「${s}」` : ''}，要從斷點繼續還是從頭播放？`,
+        resumeContinue: '繼續觀看',
+        resumeRestart: '從頭開始',
+        searchTitle: '搜尋劇場影片',
+        searchPlaceholder: '輸入章節名、話名、角色名或編號…',
+        searchEmpty: '沒有找到符合條件的劇情。',
+        searchHint: n => `輸入關鍵字即可從全站 ${n} 話劇情中直達播放。`,
+      };
+    case 'en':
+      return {
+        theaterName: 'Elias Theater',
+        back: 'Back',
+        search: 'Search',
+        settings: 'Settings',
+        loading: 'Preparing Elias Theater…',
+        portraitTitle: 'Rotate to Landscape',
+        portraitDesc: 'Just like the original game, Elias Theater supports landscape orientation only. Please rotate your device.',
+        lobbyDoorRerun: 'Theme Theater',
+        lobbyDoorRerunSub: 'ELFLIX Now Showing',
+        lobbyDoorFrontier: 'Frontier & Rift',
+        lobbyDoorFrontierSub: 'Special Hall',
+        lobbyBtnMain: 'Main Story',
+        lobbyBtnHero: 'Apostle Stories',
+        lobbyBtnFrontier: 'Frontier Hall',
+        lobbyBtnReplay: 'Story Replay',
+        boothEyebrow: 'BOX OFFICE',
+        boothWelcome: n => `Welcome to Elias Theater! ${n} episodes are now showing.`,
+        boothRecent: (ch, ep) => `Last watched "${ch}" · ${ep}. Ready to resume?`,
+        boothContinueBtn: 'Resume',
+        seasonLabel: n => `Season ${n}`,
+        bonusBadge: 'BONUS',
+        allPersonalities: 'All',
+        elflixTag: 'ELFLIX THEME THEATER',
+        enterWatch: 'Enter Theater',
+        screeningList: 'Screening List',
+        episodeOrder: n => `Episode ${n}`,
+        statusWatched: 'Watched ✓',
+        statusResume: pct => `Resume ${pct}%`,
+        statusPlay: 'Watch',
+        chaptersCount: n => `${n} Ch.`,
+        episodesCount: n => `${n} Ep.`,
+        backToTheater: 'Theater',
+        prevEp: 'Prev',
+        nextEp: 'Next',
+        fullscreen: 'Fullscreen',
+        exitFullscreen: 'Exit Full',
+        welcomeTitle: 'Set Your Master Name',
+        nameLabel: 'Player Name',
+        namePlaceholder: 'Enter your name (default: Master)',
+        nameHint: 'Applied to story dialogues, nameplates, and history. You can change it anytime in Settings.',
+        saveEnter: 'Save & Enter',
+        skipDefault: d => `Use "${d}"`,
+        save: 'Save',
+        cancel: 'Cancel',
+        settingsTitle: 'Theater Settings',
+        tabGeneral: 'Profile & Perf',
+        tabLangCache: 'Language & Cache',
+        uiLangLabel: 'UI Language',
+        storyLangLabel: 'Story Text',
+        voiceLangLabel: 'Voice Language',
+        cacheTitle: 'Global Persistent Cache',
+        cacheClear: 'Clear Cache',
+        cacheCleared: 'Cache cleared. Resources will be cached again when you watch.',
+        cacheLoading: 'Checking cache…',
+        cacheUnsupported: 'Persistent cache is unavailable in this browser.',
+        cacheSummary: (t, m, d, mb) =>
+          t > 0 ? `${t} cached items (${m} media · ${d} data${mb ? ` · ~${mb} MB` : ''})` : 'No cached items yet.',
+        resumeTitle: 'Resume Episode?',
+        resumeBody: (pct, s) => `Last reached ~${pct}%${s ? `: "${s}"` : ''}. Continue from bookmark or start over?`,
+        resumeContinue: 'Continue',
+        resumeRestart: 'Restart',
+        searchTitle: 'Search Theater',
+        searchPlaceholder: 'Search chapter, episode, hero, or UID…',
+        searchEmpty: 'No matching episodes found.',
+        searchHint: n => `Search across all ${n} episodes in Elias Theater.`,
+      };
+    case 'ja':
+      return {
+        theaterName: 'エリアス劇場',
+        back: '戻る',
+        search: '検索',
+        settings: '設定',
+        loading: 'エリアス劇場を準備中…',
+        portraitTitle: '画面を横向きにしてください',
+        portraitDesc: 'ゲーム本編と同様に横画面専用です。端末を横向きに回転させてご覧ください。',
+        lobbyDoorRerun: 'テーマ劇場',
+        lobbyDoorRerunSub: 'ELFLIX 上映中',
+        lobbyDoorFrontier: 'フロンティア',
+        lobbyDoorFrontierSub: '特別上映ホール',
+        lobbyBtnMain: 'メインストーリー',
+        lobbyBtnHero: '使徒ストーリー',
+        lobbyBtnFrontier: 'フロンティア',
+        lobbyBtnReplay: 'ストーリー回想',
+        boothEyebrow: 'チケット窓口',
+        boothWelcome: n => `エリアス劇場へようこそ！全 ${n} 話を上映中です。`,
+        boothRecent: (ch, ep) => `前回の続き：「${ch}」・${ep}`,
+        boothContinueBtn: '続きから見る',
+        seasonLabel: n => `シーズン ${n}`,
+        bonusBadge: '番外',
+        allPersonalities: 'すべて',
+        elflixTag: 'ELFLIX テーマ劇場',
+        enterWatch: '入場する',
+        screeningList: '上映リスト',
+        episodeOrder: n => `第 ${n} 話`,
+        statusWatched: '視聴済 ✓',
+        statusResume: pct => `続き ${pct}%`,
+        statusPlay: '視聴する',
+        chaptersCount: n => `${n} 章`,
+        episodesCount: n => `${n} 話`,
+        backToTheater: '劇場へ戻る',
+        prevEp: '前話',
+        nextEp: '次話',
+        fullscreen: '全画面',
+        exitFullscreen: '解除',
+        welcomeTitle: '教主の名前を設定',
+        nameLabel: '教主名',
+        namePlaceholder: '名前を入力（未入力時は「教主」）',
+        nameHint: 'ストーリー本文・名前欄・ログに自動反映されます。設定からいつでも変更できます。',
+        saveEnter: '保存して入場',
+        skipDefault: d => `「${d}」のまま`,
+        save: '保存',
+        cancel: 'キャンセル',
+        settingsTitle: '劇場設定',
+        tabGeneral: 'プロフィール・性能',
+        tabLangCache: '言語・キャッシュ',
+        uiLangLabel: 'UI 言語',
+        storyLangLabel: 'ストーリー言語',
+        voiceLangLabel: 'ボイス言語',
+        cacheTitle: 'グローバル永続キャッシュ',
+        cacheClear: 'キャッシュ消去',
+        cacheCleared: 'キャッシュを消去しました。',
+        cacheLoading: 'キャッシュを確認中…',
+        cacheUnsupported: 'このブラウザではキャッシュ機能を利用できません。',
+        cacheSummary: (t, m, d, mb) =>
+          t > 0 ? `${t} 件キャッシュ済み（メディア ${m}・データ ${d}${mb ? `・約 ${mb} MB` : ''}）` : 'まだキャッシュがありません。',
+        resumeTitle: '前回の続きから再生しますか？',
+        resumeBody: (pct, s) => `前回は約 ${pct}% まで視聴しました${s ? `：「${s}」` : ''}。`,
+        resumeContinue: '続きから再生',
+        resumeRestart: '最初から再生',
+        searchTitle: 'エピソード検索',
+        searchPlaceholder: '章名・話名・キャラ名・UID で検索…',
+        searchEmpty: '一致するエピソードがありません。',
+        searchHint: n => `全 ${n} 話からキーワード検索できます。`,
+      };
+    default:
+      return {
+        theaterName: '艾利亚斯剧场',
+        back: '返回',
+        search: '搜索',
+        settings: '设置',
+        loading: '正在筹备艾利亚斯剧场…',
+        portraitTitle: '请横屏进入剧场',
+        portraitDesc: '艾利亚斯剧场与原版游戏一致，仅支持横屏浏览与播放，请将设备旋转至横向。',
+        lobbyDoorRerun: '主题剧场',
+        lobbyDoorRerunSub: 'ELFLIX 正在热映',
+        lobbyDoorFrontier: '边疆与次元',
+        lobbyDoorFrontierSub: '特别上映厅',
+        lobbyBtnMain: '主线剧情',
+        lobbyBtnHero: '使徒剧情',
+        lobbyBtnFrontier: '边疆剧场',
+        lobbyBtnReplay: '剧情回放',
+        boothEyebrow: '售票亭播报',
+        boothWelcome: n => `欢迎来到艾利亚斯剧场！今日共上映 ${n} 话精彩剧情。`,
+        boothRecent: (ch, ep) => `上次观看到《${ch}》· ${ep}，要继续入场吗？`,
+        boothContinueBtn: '继续观看',
+        seasonLabel: n => `第 ${n} 季`,
+        bonusBadge: '番外',
+        allPersonalities: '全部性格',
+        elflixTag: 'ELFLIX 主题剧场',
+        enterWatch: '入场观看',
+        screeningList: '上映列表',
+        episodeOrder: n => `第 ${n} 话`,
+        statusWatched: '已看完 ✓',
+        statusResume: pct => `续看 ${pct}%`,
+        statusPlay: '入场观看',
+        chaptersCount: n => `${n} 章`,
+        episodesCount: n => `${n} 话`,
+        backToTheater: '返回剧场',
+        prevEp: '上一话',
+        nextEp: '下一话',
+        fullscreen: '全屏',
+        exitFullscreen: '退出全屏',
+        welcomeTitle: '设置你的教主名字',
+        nameLabel: '教主称呼',
+        namePlaceholder: '输入你的名字（留空默认为「教主」）',
+        nameHint: '剧情台词、名牌与对话记录中的玩家名字都将自动替换，随时可在设置修改。',
+        saveEnter: '保存并进入剧场',
+        skipDefault: d => `暂用「${d}」`,
+        save: '保存',
+        cancel: '取消',
+        settingsTitle: '剧场设置',
+        tabGeneral: '基本与性能',
+        tabLangCache: '语言与缓存',
+        uiLangLabel: '界面语言',
+        storyLangLabel: '剧情字幕语言',
+        voiceLangLabel: '角色配音语言',
+        cacheTitle: '全局跨页面资源缓存',
+        cacheClear: '清空缓存',
+        cacheCleared: '缓存已清空，下次进入剧情将自动重新缓存。',
+        cacheLoading: '正在统计缓存…',
+        cacheUnsupported: '当前浏览器不支持全局缓存。',
+        cacheSummary: (t, m, d, mb) =>
+          t > 0 ? `已缓存 ${t} 项资源（媒体 ${m} · 数据 ${d}${mb ? ` · 约 ${mb} MB` : ''}），跨话自动复用` : '暂无缓存资源，观看剧情后会自动缓存。',
+        resumeTitle: '发现上次观看进度',
+        resumeBody: (pct, s) => `上次观看到约 ${pct}%${s ? `：「${s}」` : ''}，要从断点继续还是从头播放？`,
+        resumeContinue: '继续观看',
+        resumeRestart: '从头开始',
+        searchTitle: '搜索剧场影片',
+        searchPlaceholder: '输入章节名、话名、使徒名或编号…',
+        searchEmpty: '没有找到符合条件的剧情。',
+        searchHint: n => `输入关键词即可从全站 ${n} 话剧情中直达播放。`,
+      };
   }
 }
 
@@ -465,1364 +438,2311 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-type IconKind = 'book' | 'search' | 'clear' | 'play' | 'check' | 'back' | 'prev' | 'next' | 'full' | 'user';
-const iconCache = new Map<IconKind, SVGSVGElement>();
+function svgIcon(
+  name: 'back' | 'home' | 'search' | 'user' | 'gear' | 'prev' | 'next' | 'play' | 'rotate' | 'volOn' | 'volOff',
+): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(ns, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('fill', 'none');
+  s.setAttribute('stroke', 'currentColor');
+  s.setAttribute('stroke-width', '2.6');
+  s.setAttribute('stroke-linecap', 'round');
+  s.setAttribute('stroke-linejoin', 'round');
+  s.classList.add('icon');
+  const p = (d: string) => {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    s.append(path);
+  };
+  if (name === 'back') p('M15 18l-6-6 6-6');
+  else if (name === 'home') {
+    p('M3 11.5L12 4l9 7.5');
+    p('M6 10.5V20h12v-9.5');
+    p('M10 20v-5h4v5');
+  } else if (name === 'prev') p('M15 19l-7-7 7-7');
+  else if (name === 'next') p('M9 5l7 7-7 7');
+  else if (name === 'play') {
+    const poly = document.createElementNS(ns, 'polygon');
+    poly.setAttribute('points', '7 5 19 12 7 19 7 5');
+    poly.setAttribute('fill', 'currentColor');
+    s.append(poly);
+  } else if (name === 'search') {
+    const c = document.createElementNS(ns, 'circle');
+    c.setAttribute('cx', '11');
+    c.setAttribute('cy', '11');
+    c.setAttribute('r', '7');
+    s.append(c);
+    p('M20 20l-3.6-3.6');
+  } else if (name === 'user') {
+    const c = document.createElementNS(ns, 'circle');
+    c.setAttribute('cx', '12');
+    c.setAttribute('cy', '8');
+    c.setAttribute('r', '4');
+    s.append(c);
+    p('M4 20c1.6-3.8 5-5.5 8-5.5s6.4 1.7 8 5.5');
+  } else if (name === 'gear') {
+    const c = document.createElementNS(ns, 'circle');
+    c.setAttribute('cx', '12');
+    c.setAttribute('cy', '12');
+    c.setAttribute('r', '3.2');
+    s.append(c);
+    p('M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z');
+  } else if (name === 'rotate') {
+    const r = document.createElementNS(ns, 'rect');
+    r.setAttribute('x', '6');
+    r.setAttribute('y', '3');
+    r.setAttribute('width', '12');
+    r.setAttribute('height', '18');
+    r.setAttribute('rx', '2.5');
+    s.append(r);
+    p('M10 17h4');
+  } else if (name === 'volOn') {
+    p('M11 5L6 9H2v6h4l5 4V5z');
+    p('M15.5 8.5a5 5 0 0 1 0 7');
+    p('M18.5 5.5a9 9 0 0 1 0 13');
+  } else if (name === 'volOff') {
+    p('M11 5L6 9H2v6h4l5 4V5z');
+    p('M22 9l-6 6');
+    p('M16 9l6 6');
+  }
+  return s;
+}
 
-function iconSvg(kind: IconKind): SVGSVGElement {
-  let template = iconCache.get(kind);
-  if (!template) {
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 20 20');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.classList.add('icon');
-    const path = (d: string, fill = 'none', stroke = 'currentColor', width = '1.8') => {
-      const p = document.createElementNS(ns, 'path');
-      p.setAttribute('d', d);
-      p.setAttribute('fill', fill);
-      if (stroke !== 'none') {
-        p.setAttribute('stroke', stroke);
-        p.setAttribute('stroke-width', width);
-        p.setAttribute('stroke-linecap', 'round');
-        p.setAttribute('stroke-linejoin', 'round');
+function attachHorizontalWheel(scroller: HTMLElement) {
+  scroller.addEventListener(
+    'wheel',
+    e => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        scroller.scrollLeft += e.deltaY * 1.15;
       }
-      svg.append(p);
-    };
-    switch (kind) {
-      case 'book':
-        path('M4.5 3.5h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z');
-        path('M7 7.5h6M7 10.5h6M7 13.5h4');
-        break;
-      case 'search':
-        path('M9 3.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z');
-        path('M13.2 13.2L16.8 16.8');
-        break;
-      case 'clear':
-        path('M5.5 5.5l9 9M14.5 5.5l-9 9');
-        break;
-      case 'play':
-        path('M6.5 4.5l9 5.5-9 5.5V4.5z', 'currentColor', 'none');
-        break;
-      case 'check':
-        path('M4.5 10.5l3.5 3.5 7.5-8', 'none', 'currentColor', '2.1');
-        break;
-      case 'back':
-        path('M12.5 4.5L7 10l5.5 5.5');
-        break;
-      case 'prev':
-        path('M12 5l-5 5 5 5');
-        break;
-      case 'next':
-        path('M8 5l5 5-5 5');
-        break;
-      case 'full':
-        path('M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4');
-        break;
-      case 'user':
-        path('M10 3.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z');
-        path('M4.2 16.2c.6-2.7 2.8-4.2 5.8-4.2s5.2 1.5 5.8 4.2');
-        break;
-    }
-    iconCache.set(kind, svg);
-    template = svg;
-  }
-  return template.cloneNode(true) as SVGSVGElement;
+    },
+    {passive: false},
+  );
 }
 
-// --- Static Shell ---
-const directory = el('div', 'directory-shell');
-const playerHost = el('section', 'replay-host');
+// ============================================================================
+// State
+// ============================================================================
+let prefs = loadPrefs();
+let rawEpisodes: SiteEpisode[] = [];
+let categories: CategoryGroup[] = [];
+let categoryById = new Map<number, CategoryGroup>();
+let episodeByUid = new Map<number, SiteEpisode>();
+let storyUi: StoryUiManifest = {version: 1, sprites: {}, fonts: {}, seasons: {}, chapters: {}, heroes: {}};
+
+let completedSet = new Set<number>();
+let recentUids: number[] = [];
+let bookmarkMap = new Map<number, EpisodeBookmark>();
+
+// Theater view state
+let currentSection: TheaterSection = 'lobby';
+let mainViewMode: 'seasons' | 'chapters' = 'seasons';
+let activeMainSeason = 1;
+let activeHeroCategory = 104;
+let activePersonality: HeroPersonality | 'ALL' = 'ALL';
+let activeRerunCategory = 107;
+let activeRerunChapterId: string | null = null;
+let activeFrontierCategory = 112;
+let activeReplayCategory = 110;
+let selectedChapter: {section: Exclude<TheaterSection, 'lobby'>; category: number; chapterId: string} | null = null;
+
+// Active replay iframe & modal state
+let activePlayerEpisode: number | null = null;
+let activeModal: HTMLElement | null = null;
+let playerFrame: HTMLIFrameElement | null = null;
+let replayBar: HTMLDivElement | null = null;
+let replayIdleTimer = 0;
+
+// Persistent DOM containers
+const portraitGuard = el('div', 'portrait-guard');
+const theaterShell = el('div', 'theater-shell');
+const topbar = el('header', 'theater-topbar');
+const theaterStage = el('main', 'theater-stage');
+const playerHost = el('div', 'player-host');
 playerHost.hidden = true;
-root.append(directory, playerHost);
 
-const header = el('header', 'site-header');
-const headerInner = el('div', 'header-inner');
-const brand = el('div', 'brand');
-const brandMark = el('span', 'brand-mark');
-brandMark.append(iconSvg('book'));
-const brandText = el('div', 'brand-text');
-const headingRow = el('div', 'heading-row');
-const heading = el('h1');
-const totalBadge = el('span', 'total-badge');
-headingRow.append(heading, totalBadge);
-const brandSub = el('span', 'brand-sub');
-brandText.append(headingRow, brandSub);
-brand.append(brandMark, brandText);
+theaterShell.append(topbar, theaterStage);
+root.append(portraitGuard, theaterShell, playerHost);
 
-const searchWrap = el('div', 'search-wrap');
-const searchIcon = iconSvg('search');
-searchIcon.classList.add('search-icon');
-const searchInput = el('input', 'search-input');
-searchInput.type = 'search';
-searchInput.autocomplete = 'off';
-searchInput.spellcheck = false;
-const searchShortcut = el('kbd', 'search-kbd', '/');
-const searchClearBtn = el('button', 'search-clear');
-searchClearBtn.type = 'button';
-searchClearBtn.hidden = true;
-searchClearBtn.append(iconSvg('clear'));
-searchWrap.append(searchIcon, searchInput, searchShortcut, searchClearBtn);
+let dirPerfPanel: PerfPanelController | undefined;
+const theaterAudio = new TheaterAudio(() => renderTopbar());
+let activeSpines: TheaterSpineHandle[] = [];
+let spineMountToken = 0;
+let renewaLineIndex = 0;
 
-const languageBar = el('div', 'languages');
-const selectors: HTMLSelectElement[] = [];
-for (const kind of ['ui', 'story', 'voice'] as const) {
-  const label = el('label', 'lang-field');
-  const span = el('span', 'lang-label');
-  const select = el('select', 'lang-select');
-  select.dataset.kind = kind;
-  for (const v of kind === 'voice' ? voiceLanguages : textLanguages) {
-    const opt = el('option', undefined, v.label);
-    opt.value = v.value;
-    select.append(opt);
-  }
-  select.value = prefs[kind];
-  select.addEventListener('change', () => {
-    prefs = {...prefs, [kind]: select.value};
-    writeStorage(LANGUAGE_STORAGE_KEY, prefs);
-    if (kind === 'ui') rebuildModel();
-    render();
-  });
-  label.append(span, select);
-  selectors.push(select);
-  languageBar.append(label);
+function clearActiveSpines() {
+  spineMountToken++;
+  for (const sp of activeSpines) sp.destroy();
+  activeSpines = [];
 }
 
-const profileBtn = el('button', 'profile-btn');
-profileBtn.type = 'button';
-const profileBtnIcon = iconSvg('user');
-const profileBtnLabel = el('span', 'profile-btn-name');
-profileBtn.append(profileBtnIcon, profileBtnLabel);
-profileBtn.addEventListener('click', () => {
-  showProfileModal({onboarding: false});
-});
-languageBar.append(profileBtn);
-
-headerInner.append(brand, searchWrap, languageBar);
-header.append(headerInner);
-
-const categoryNav = el('nav', 'category-bar');
-const categoryRail = el('div', 'category-rail');
-categoryRail.setAttribute('role', 'tablist');
-categoryNav.append(categoryRail);
-
-const main = el('main', 'directory-main');
-const recentStrip = el('section', 'recent-strip');
-recentStrip.hidden = true;
-const statusLine = el('p', 'status-banner');
-statusLine.setAttribute('role', 'status');
-statusLine.setAttribute('aria-live', 'polite');
-const workspace = el('div', 'workspace');
-const footer = el('footer', 'site-footer', '开发者：祈愈工造 Pray Software · 游戏版权：EPID Games');
-
-main.append(recentStrip, statusLine, workspace, footer);
-directory.append(header, categoryNav, main);
-
-// --- Global Events ---
-searchInput.addEventListener('input', () => {
-  const hasValue = searchInput.value.trim().length > 0;
-  searchClearBtn.hidden = !hasValue;
-  searchShortcut.hidden = hasValue;
-  if (searchDebounceTimer !== undefined) window.clearTimeout(searchDebounceTimer);
-  searchDebounceTimer = window.setTimeout(() => {
-    searchDebounceTimer = undefined;
-    renderWorkspace();
-  }, hasValue ? 100 : 0);
-});
-
-searchClearBtn.addEventListener('click', () => {
-  if (searchDebounceTimer !== undefined) {
-    window.clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = undefined;
-  }
-  searchInput.value = '';
-  searchClearBtn.hidden = true;
-  searchShortcut.hidden = false;
-  searchInput.focus();
-  renderWorkspace();
-});
-
-window.addEventListener('keydown', event => {
-  if (activeModal) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeResumeModal();
+function buildStoryDigits(value: number, padTwo = false): DocumentFragment | null {
+  const raw = String(Math.max(0, Math.floor(value)));
+  const digits = (padTwo && raw.length < 2 ? raw.padStart(2, '0') : raw).split('');
+  if (!digits.every(d => Boolean(storyUi.sprites[`Story_NumberFont_Base_${d}`]))) return null;
+  const frag = document.createDocumentFragment();
+  for (const d of digits) {
+    const wrap = el('span', 'story-num-digit');
+    const baseImg = el('img');
+    baseImg.src = sprite(`Story_NumberFont_Base_${d}`);
+    baseImg.alt = d;
+    wrap.append(baseImg);
+    const whiteUrl = sprite(`Story_NumberFont_White_${d}`);
+    if (whiteUrl) {
+      const wImg = el('img');
+      wImg.src = whiteUrl;
+      wImg.alt = '';
+      wrap.append(wImg);
     }
-    return;
+    frag.append(wrap);
   }
-  if (!playerHost.hidden) return;
-  const target = event.target as HTMLElement | null;
-  const inField = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
-  if (event.key === '/' && !inField && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    event.preventDefault();
-    searchInput.focus();
-    searchInput.select();
-  } else if (event.key === 'Escape' && document.activeElement === searchInput && searchInput.value) {
-    searchInput.value = '';
-    searchClearBtn.hidden = true;
-    searchShortcut.hidden = false;
-    renderWorkspace();
-  }
-});
+  return frag;
+}
 
-document.addEventListener('fullscreenchange', () => {
-  if (!fullBtnRef) return;
-  const c = copy[prefs.ui];
-  const label = fullBtnRef.querySelector('.btn-text');
-  if (label) label.textContent = document.fullscreenElement ? c.exitFull : c.full;
-});
-
-window.addEventListener('message', event => {
-  if (event.origin !== location.origin || !frame || event.source !== frame.contentWindow) return;
-  const payload = event.data as Record<string, unknown> | null;
-  if (!payload || typeof payload !== 'object') return;
-  if (payload.type === 'trickcal-episode-state') {
-    syncProgressFromStorage();
-  } else if (payload.type === 'trickcal-episode-change') {
-    const uid = Number(payload.episodeUid);
-    const ep = episodeByUid.get(uid);
-    if (!ep) return;
-    currentEpisodeUid = ep.uid;
-    lastFocusHref = base + '?episode=' + ep.uid;
-    history.replaceState({}, '', lastFocusHref);
-    syncProgressFromStorage();
-    if (toolbarBarRef) updateReplayToolbar(toolbarBarRef, ep);
+function loadPrefs(): LanguagePreferences {
+  const detected = browserPreferences(navigator.languages?.length ? navigator.languages : [navigator.language || 'zh-CN']);
+  try {
+    const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    if (saved) return new LanguageSettings(saved).value;
+  } catch {
+    // ignore
   }
-});
+  return detected;
+}
+
+function savePrefs(next: LanguagePreferences) {
+  prefs = {...next};
+  try {
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+  dirPerfPanel?.setLanguage(prefs.ui);
+}
+
+function syncProgress() {
+  completedSet = readWatchedEpisodes();
+  recentUids = readRecentEpisodes();
+  bookmarkMap = readBookmarks();
+}
 
 function rebuildModel() {
-  if (!catalog) {
-    categories = [];
-    episodeByUid = new Map();
-    searchIndex = new Map();
-    modelUiLang = null;
-    return;
+  categories = buildDirectoryModel(rawEpisodes, prefs.ui);
+  categoryById = new Map(categories.map(c => [c.category, c]));
+  episodeByUid = new Map(rawEpisodes.map(e => [e.uid, e]));
+}
+
+function sprite(name: string): string {
+  return mediaUrl(storyUi.sprites[name]);
+}
+
+function chapterMeta(chapter: ChapterGroup): StoryUiChapterMeta | undefined {
+  for (const uid of chapter.chapterUids) {
+    const m = storyUi.chapters[String(uid)];
+    if (m) return m;
   }
-  categories = buildDirectoryModel(catalog.episodes, prefs.ui);
-  episodeByUid = new Map(catalog.episodes.map(e => [e.uid, e]));
-  searchIndex = new Map();
-  for (const entry of catalog.episodes) {
-    const haystack = [
-      entry.title,
-      ...Object.values(entry.titles ?? {}),
-      sanitizeDisplayText(entry.chapterTitle),
-      categoryDisplayTitle(entry.category, entry.categoryTitle, prefs.ui),
-      entry.categoryTitle,
-      entry.nativeCategoryTitle ?? '',
-      String(entry.uid),
-      String(entry.chapterUid),
-    ]
-      .join(' ')
-      .toLocaleLowerCase();
-    searchIndex.set(entry.uid, haystack);
+  return storyUi.chapters[String(chapter.chapterUid)];
+}
+
+function chapterCover(chapter: ChapterGroup): string {
+  const m = chapterMeta(chapter);
+  return mediaUrl(m?.coverUrl || m?.portraitUrl);
+}
+
+function chapterWatchedCount(chapter: ChapterGroup): number {
+  let n = 0;
+  for (const ep of chapter.episodes) {
+    if (completedSet.has(ep.uid)) n++;
   }
-  modelUiLang = prefs.ui;
-  if (activeCategoryId === null || !categories.some(cat => cat.category === activeCategoryId)) {
-    activeCategoryId = categories[0]?.category ?? null;
-  }
-  for (const cat of categories) {
-    const existing = selectedChapterByCategory.get(cat.category);
-    if (!existing || !cat.chapters.some(ch => ch.id === existing)) {
-      if (cat.chapters[0]) selectedChapterByCategory.set(cat.category, cat.chapters[0].id);
+  return n;
+}
+
+function sectionEpisodeStats(cats: readonly number[]): {chapters: number; episodes: number; watched: number} {
+  let ch = 0;
+  let ep = 0;
+  let watched = 0;
+  for (const id of cats) {
+    const g = categoryById.get(id);
+    if (!g) continue;
+    ch += g.chapters.length;
+    ep += g.episodes.length;
+    for (const row of g.episodes) {
+      if (completedSet.has(row.uid)) watched++;
     }
   }
+  return {chapters: ch, episodes: ep, watched};
 }
 
-function getActiveCategory(): CategoryGroup | undefined {
-  return categories.find(c => c.category === activeCategoryId) ?? categories[0];
-}
-
-function getActiveChapter(cat: CategoryGroup): ChapterGroup | undefined {
-  const id = selectedChapterByCategory.get(cat.category);
-  return cat.chapters.find(ch => ch.id === id) ?? cat.chapters[0];
-}
-
-function closeResumeModal() {
-  activeModal?.remove();
-  activeModal = undefined;
-}
-
-function showProfileModal(options: {onboarding: boolean; onDone?: () => void}) {
-  closeResumeModal();
-  const c = copy[prefs.ui];
-  const defName = defaultPlayerName(prefs.ui);
-  const storedName = readStoredPlayerName();
-
-  const backdrop = el('div', 'resume-backdrop');
-  backdrop.setAttribute('role', 'dialog');
-  backdrop.setAttribute('aria-modal', 'true');
-  backdrop.setAttribute('aria-label', options.onboarding ? c.profileWelcomeTitle : c.profileEditTitle);
-
-  const card = el('div', 'resume-modal profile-modal');
-
-  const head = el('div', 'resume-head');
-  const titleBlock = el('div', 'resume-head-text');
-  if (options.onboarding) {
-    titleBlock.append(el('span', 'resume-eyebrow', c.profileWelcomeEyebrow));
+function injectGameFonts() {
+  if (document.getElementById('trickcal-theater-fonts')) return;
+  const f = storyUi.fonts;
+  const rules: string[] = [];
+  if (f.regularUrl) {
+    rules.push(`@font-face{font-family:'ONE Mobile POP';src:url('${mediaUrl(f.regularUrl)}');font-display:swap;}`);
   }
-  titleBlock.append(el('h2', 'resume-heading', options.onboarding ? c.profileWelcomeTitle : c.profileEditTitle));
-  const closeBtn = el('button', 'resume-close');
-  closeBtn.type = 'button';
-  closeBtn.setAttribute('aria-label', c.resumeCancel);
-  closeBtn.append(iconSvg('clear'));
-  head.append(titleBlock, closeBtn);
+  if (f.cjkUrl) {
+    rules.push(`@font-face{font-family:'KN Bobohei';src:url('${mediaUrl(f.cjkUrl)}');font-display:swap;}`);
+  }
+  if (f.japaneseUrl) {
+    rules.push(`@font-face{font-family:'DFP-Pop1-W9';src:url('${mediaUrl(f.japaneseUrl)}');font-display:swap;}`);
+  }
+  if (rules.length) {
+    const st = document.createElement('style');
+    st.id = 'trickcal-theater-fonts';
+    st.textContent = rules.join('\n');
+    document.head.append(st);
+  }
+}
 
-  const form = el('form', 'profile-form');
-  const field = el('label', 'profile-field');
-  field.append(el('span', 'profile-field-label', c.profileNameLabel));
-  const input = el('input', 'profile-input');
+function renderPortraitGuard() {
+  const c = copy(prefs.ui);
+  portraitGuard.replaceChildren();
+  const card = el('div', 'portrait-card');
+  card.append(el('div', 'portrait-card-head', c.portraitTitle));
+  const body = el('div', 'portrait-card-body');
+  const iconWrap = el('div', 'portrait-phone-icon');
+  iconWrap.append(svgIcon('rotate'));
+  body.append(iconWrap, el('p', 'portrait-desc', c.portraitDesc));
+  card.append(body);
+  portraitGuard.append(card);
+}
+
+// ============================================================================
+// Top HUD Bar (Exact In-Game Floating Green Back Button + White Outlined Title)
+// ============================================================================
+function currentScreenTitle(): string {
+  const c = copy(prefs.ui);
+  if (selectedChapter) {
+    const cat = categoryById.get(selectedChapter.category);
+    const chIdx = cat ? cat.chapters.findIndex(x => x.id === selectedChapter!.chapterId) : -1;
+    const ch = chIdx >= 0 && cat ? cat.chapters[chIdx] : undefined;
+    if (ch?.category === 101) {
+      const order = chapterMeta(ch)?.chapterOrder || chIdx + 1;
+      return prefs.ui === 'en' ? `Chapter ${order}` : prefs.ui === 'ja' ? `チャプター${order}` : `章节${order}`;
+    }
+    return ch ? ch.title : c.theaterName;
+  }
+  switch (currentSection) {
+    case 'main':
+      return c.lobbyBtnMain;
+    case 'heroes':
+      return c.lobbyBtnHero;
+    case 'rerun':
+      return prefs.ui === 'zh-CN' ? '重映馆' : prefs.ui === 'zh-TW' ? '重映館' : c.lobbyDoorRerun;
+    case 'frontier':
+      return prefs.ui === 'zh-CN' ? '次元剧情' : prefs.ui === 'zh-TW' ? '次元劇情' : c.lobbyBtnFrontier;
+    case 'replay':
+      return prefs.ui === 'zh-CN' ? '再次查看' : prefs.ui === 'zh-TW' ? '再次查看' : c.lobbyBtnReplay;
+    default:
+      return prefs.ui === 'zh-CN' ? '剧院' : prefs.ui === 'zh-TW' ? '劇院' : c.theaterName;
+  }
+}
+
+function renderTopbar() {
+  const c = copy(prefs.ui);
+  topbar.replaceChildren();
+
+  const left = el('div', 'topbar-left');
+  const canGoBack = Boolean(selectedChapter || currentSection !== 'lobby');
+  if (canGoBack) {
+    const backBtn = el('button', 'tc-circle-btn back-btn');
+    backBtn.type = 'button';
+    backBtn.title = c.back;
+    backBtn.setAttribute('aria-label', c.back);
+    backBtn.append(svgIcon('back'));
+    backBtn.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      if (selectedChapter) {
+        selectedChapter = null;
+      } else if (currentSection === 'main' && mainViewMode === 'chapters') {
+        mainViewMode = 'seasons';
+      } else {
+        currentSection = 'lobby';
+      }
+      renderTheater();
+    });
+    left.append(backBtn);
+  }
+
+  const titleEl = el('h1', 'topbar-screen-title', currentScreenTitle());
+  left.append(titleEl);
+
+  const right = el('div', 'topbar-right');
+
+  // Cream-pill Player Name badge (matches Trickcal top-right currency pills)
+  const profilePill = el('button', 'tc-pill-hud profile-btn');
+  profilePill.type = 'button';
+  const displayName = resolvePlayerName(null, undefined, prefs.ui);
+  const userBadge = el('span', 'tc-pill-icon');
+  userBadge.append(svgIcon('user'));
+  profilePill.append(userBadge, el('span', 'tc-pill-text', displayName));
+  profilePill.title = displayName;
+  profilePill.addEventListener('click', () => {
+    theaterAudio.playSfx('sfxClick');
+    openSettingsModal('general');
+  });
+
+  const audioBtn = el('button', 'tc-circle-btn sm');
+  audioBtn.type = 'button';
+  const muted = theaterAudio.isMuted();
+  audioBtn.title = muted ? '开启剧场音乐' : '静音剧场音乐';
+  audioBtn.setAttribute('aria-label', audioBtn.title);
+  audioBtn.append(svgIcon(muted ? 'volOff' : 'volOn'));
+  audioBtn.addEventListener('click', () => {
+    theaterAudio.toggleMuted();
+  });
+
+  const searchBtn = el('button', 'tc-circle-btn sm');
+  searchBtn.type = 'button';
+  searchBtn.title = c.search;
+  searchBtn.setAttribute('aria-label', c.search);
+  searchBtn.append(svgIcon('search'));
+  searchBtn.addEventListener('click', () => {
+    theaterAudio.playSfx('sfxClick');
+    openSearchModal();
+  });
+
+  const settingsBtn = el('button', 'tc-circle-btn sm');
+  settingsBtn.type = 'button';
+  settingsBtn.title = c.settings;
+  settingsBtn.setAttribute('aria-label', c.settings);
+  settingsBtn.append(svgIcon('gear'));
+  settingsBtn.addEventListener('click', () => {
+    theaterAudio.playSfx('sfxClick');
+    openSettingsModal('general');
+  });
+
+  right.append(profilePill, audioBtn, searchBtn, settingsBtn);
+
+  if (canGoBack) {
+    const homeBtn = el('button', 'tc-circle-btn sm home-btn');
+    homeBtn.type = 'button';
+    homeBtn.title = c.theaterName;
+    homeBtn.setAttribute('aria-label', c.theaterName);
+    homeBtn.append(svgIcon('home'));
+    homeBtn.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      selectedChapter = null;
+      currentSection = 'lobby';
+      mainViewMode = 'seasons';
+      renderTheater();
+    });
+    right.append(homeBtn);
+  }
+
+  topbar.append(left, right);
+}
+
+// ============================================================================
+// Reusable Live Renewa Ticket Booth (Used in Lobby, Season Select, Dimension, Replay)
+// ============================================================================
+function createTicketBooth(opts: {
+  placement: 'center' | 'right' | 'left' | 'left-tabbed';
+  showResumeCta?: boolean;
+}): HTMLDivElement {
+  const c = copy(prefs.ui);
+  const boothWrap = el('div', `theater-booth-wrap placement-${opts.placement}`);
+  const boothStage = el('button', 'theater-booth-stage');
+  boothStage.type = 'button';
+  const receptionistName = storyUi.receptionist?.name?.[prefs.ui] ?? storyUi.receptionist?.name?.['zh-CN'] ?? '莉纽阿';
+  boothStage.title = receptionistName;
+  boothStage.setAttribute('aria-label', receptionistName);
+
+  const boothBack = el('img', 'theater-booth-back');
+  boothBack.src = sprite('StoryMenu_Booth_1');
+  boothBack.alt = '';
+  const boothWindow = el('div', 'theater-booth-window');
+  const boothSpineHost = el('div', 'theater-booth-spine');
+  boothWindow.append(boothSpineHost);
+  const boothFront = el('img', 'theater-booth-front');
+  boothFront.src = sprite('StoryMenu_Booth_2');
+  boothFront.alt = '';
+  boothStage.append(boothBack, boothWindow, boothFront);
+  boothWrap.append(boothStage);
+
+  // Native StoryMenu_Base_Text speech bubble (exact 500x300 @ (+454,+284) in Lobby, counter-below on sub-views)
+  const bubblePos = opts.placement === 'center' ? 'upper-right' : 'counter-below';
+  const bubble = el('div', `booth-speech-bubble pos-${bubblePos}`);
+  const bubbleBg = sprite('storymenu_base_text');
+  if (bubbleBg) {
+    const bgImg = el('img', 'booth-bubble-bg');
+    bgImg.src = bubbleBg;
+    bgImg.alt = '';
+    bubble.append(bgImg);
+  }
+  const bubbleTextEl = el('p', 'booth-bubble-text');
+  const interactions = storyUi.receptionist?.interactions ?? [];
+
+  const getLine = (idx: number): string => {
+    const row = interactions[idx % Math.max(1, interactions.length)];
+    return row?.texts?.[prefs.ui] ?? row?.texts?.['zh-CN'] ?? c.boothWelcome(rawEpisodes.length);
+  };
+
+  bubbleTextEl.textContent = getLine(renewaLineIndex);
+  bubble.append(bubbleTextEl);
+
+  if (opts.showResumeCta) {
+    const latestEp = recentUids.map(u => episodeByUid.get(u)).find((e): e is SiteEpisode => Boolean(e));
+    if (latestEp) {
+      const resumeBtn = el('button', 'booth-resume-pill');
+      resumeBtn.type = 'button';
+      const epShort = episodeTitle(latestEp, prefs.ui);
+      resumeBtn.append(svgIcon('play'), el('span', undefined, `${c.boothContinueBtn} · ${epShort}`));
+      resumeBtn.title = `${sanitizeDisplayText(latestEp.chapterTitle)} · ${epShort}`;
+      resumeBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        theaterAudio.playSfx('sfxClick');
+        requestOpenEpisode(latestEp);
+      });
+      bubble.append(resumeBtn);
+    }
+  }
+  boothWrap.append(bubble);
+
+  // Mount live RenewaNPC Spine at exact Unity HeroPos scale inside the glass booth window
+  let renewaHandle: TheaterSpineHandle | null = null;
+  const renewaSpineRef = storyUi.spines?.renewa;
+  if (renewaSpineRef) {
+    const token = spineMountToken;
+    void import('./theater-spine.ts')
+      .then(({mountTheaterSpine}) =>
+        mountTheaterSpine(boothSpineHost, {
+          skeletonUrl: mediaUrl(renewaSpineRef.skeletonUrl),
+          atlasUrl: mediaUrl(renewaSpineRef.atlasUrl),
+          width: 480,
+          height: 480,
+          animation: 'Idle_1',
+          scale: 0.64,
+          anchorX: 0.5,
+          anchorY: 1.44,
+        }),
+      )
+      .then(handle => {
+        if (token !== spineMountToken || !boothSpineHost.isConnected) {
+          handle.destroy();
+          return;
+        }
+        renewaHandle = handle;
+        activeSpines.push(handle);
+      })
+      .catch(() => {});
+  }
+
+  boothStage.addEventListener('click', () => {
+    if (!interactions.length) return;
+    renewaLineIndex = (renewaLineIndex + 1) % interactions.length;
+    const item = interactions[renewaLineIndex];
+    bubbleTextEl.textContent = item.texts?.[prefs.ui] ?? item.texts?.['zh-CN'] ?? c.boothWelcome(rawEpisodes.length);
+    renewaHandle?.play(item.anim, 'Idle_1');
+    const voiceUrl = mediaUrl(prefs.voice === 'jpn' ? (item.voiceJpn || item.voiceKor) : (item.voiceKor || item.voiceJpn));
+    if (voiceUrl) theaterAudio.playVoice(voiceUrl);
+    else theaterAudio.playSfx('sfxClick');
+  });
+
+  return boothWrap;
+}
+
+// ============================================================================
+// Screen 1: Theater Lobby (WindowStoryMenu — Built Directly from Unity Prefab)
+// ============================================================================
+function renderLobby() {
+  const c = copy(prefs.ui);
+  const view = el('section', 'lobby-view');
+
+  // WindowStoryMenu/Panel/Background: sz=(4100, 2266) centered in 1440-height space
+  const bg = el('img', 'lobby-scene-bg');
+  bg.src = sprite('storymenu_bg');
+  bg.alt = '';
+  view.append(bg);
+
+  // Left Door: RerunContentsBase pos=(-884, +113) sz=(608, 954)
+  const leftDoor = el('button', 'lobby-door left');
+  leftDoor.type = 'button';
+  const leftIcon = el('img', 'door-wall-icon rerun');
+  leftIcon.src = sprite('StoryMenu_Rerun_Icon');
+  leftIcon.alt = '';
+  const leftHeader = el('div', 'door-gold-sign', prefs.ui === 'zh-CN' ? '重映馆' : prefs.ui === 'zh-TW' ? '重映館' : c.lobbyDoorRerun);
+  const leftMarquee = el('div', 'door-cyan-marquee', prefs.ui === 'zh-CN' ? '正在上映' : prefs.ui === 'zh-TW' ? '正在上映' : 'NOW SHOWING');
+  leftDoor.append(leftIcon, leftHeader, leftMarquee);
+  leftDoor.addEventListener('click', () => {
+    theaterAudio.playSfx('sfxDoorOpen');
+    currentSection = 'rerun';
+    renderTheater();
+  });
+
+  // Right Door: SoloEndContentsBase pos=(+882, +113) sz=(608, 954) + StoryMenu_Bg_Door closed panel!
+  const rightDoor = el('button', 'lobby-door right');
+  rightDoor.type = 'button';
+  const doorClosedUrl = sprite('StoryMenu_Bg_Door');
+  if (doorClosedUrl) {
+    const closedImg = el('img', 'door-closed-panel');
+    closedImg.src = doorClosedUrl;
+    closedImg.alt = '';
+    rightDoor.append(closedImg);
+  }
+  const rightIcon = el('img', 'door-wall-icon soloend');
+  rightIcon.src = sprite('StoryMenu_SoloEndContents_Icon');
+  rightIcon.alt = '';
+  const rightHeader = el('div', 'door-gold-sign', prefs.ui === 'zh-CN' ? '艾利亚斯边境' : prefs.ui === 'zh-TW' ? '艾利亞斯邊境' : c.lobbyDoorFrontier);
+  const rightMarquee = el('div', 'door-cyan-marquee subtle', prefs.ui === 'zh-CN' ? '特别上映中' : prefs.ui === 'zh-TW' ? '特別上映中' : 'SPECIAL HALL');
+  rightDoor.append(rightIcon, rightHeader, rightMarquee);
+  rightDoor.addEventListener('click', () => {
+    theaterAudio.playSfx('sfxDoorOpen');
+    currentSection = 'frontier';
+    renderTheater();
+  });
+
+  // Center Live RenewaNPC Ticket Booth (MainPanel: BoothBack 1200x1700 + HeroPos + Booth + TextBox)
+  const boothWrap = createTicketBooth({placement: 'center', showResumeCta: true});
+
+  // WindowStoryMenu/ButtonGroup: exact 4 Hologram Projector Pedestals (560x416, gap 25.8)
+  const stripeUrl = sprite('storymenu_btn_deco_stripe');
+  const pedestalUrl = sprite('storymenu_btn_base_name');
+  const maskUrl = sprite('StoryMenu_Btn_BGMask');
+  const baseLightUrl = sprite('StoryMenu_Btn_Base_Name_Light');
+
+  const entries: {
+    section: Exclude<TheaterSection, 'lobby'>;
+    title: string;
+    bg: string;
+    light: string;
+    lightColor: string;
+    themeClass: string;
+    buildDiorama: (host: HTMLElement) => void;
+  }[] = [
+    {
+      section: 'main',
+      title: c.lobbyBtnMain,
+      bg: sprite('storymenu_btn_1_bg'),
+      light: sprite('StoryMenu_Btn_1_Light'),
+      lightColor: '#d49721',
+      themeClass: 'theme-warm',
+      buildDiorama: host => {
+        // Exact WindowStoryMenu/MainStoryBtn layers: BGDeco (World Tree) -> BGDeco2 (Castle Wall) -> Deco_L & Deco_R
+        for (const [cls, key] of [
+          ['diorama-main-tree', 'StoryMenu_Btn_1_BGDeco'],
+          ['diorama-main-wall', 'storymenu_btn_1_bgdeco_2'],
+          ['diorama-main-l', 'storymenu_btn_1_deco_l_01'],
+          ['diorama-main-r', 'storymenu_btn_1_deco_r_01'],
+        ] as const) {
+          const u = sprite(key);
+          if (u) {
+            const im = el('img', cls);
+            im.src = u;
+            im.alt = '';
+            host.append(im);
+          }
+        }
+      },
+    },
+    {
+      section: 'heroes',
+      title: c.lobbyBtnHero,
+      bg: sprite('StoryMenu_Btn_2_BG'),
+      light: sprite('StoryMenu_Btn_2_Light'),
+      lightColor: '#32957c',
+      themeClass: 'theme-cyan',
+      buildDiorama: host => {
+        // Exact WindowStoryMenu/HeroStoryBtn: shared Minimi skeleton with skins Mini_Barie, Mini_Kyarot, Mini_Aya!
+        const spineHost = el('div', 'diorama-mini-spines');
+        host.append(spineHost);
+        const minimiRef = storyUi.spines?.minimi;
+        if (minimiRef) {
+          const token = spineMountToken;
+          const sk = mediaUrl(minimiRef.skeletonUrl);
+          const at = mediaUrl(minimiRef.atlasUrl);
+          void import('./theater-spine.ts')
+            .then(({mountTheaterSpineGroup}) =>
+              mountTheaterSpineGroup(spineHost, 480, 290, [
+                {
+                  skeletonUrl: sk,
+                  atlasUrl: at,
+                  skin: 'Mini_Kyarot',
+                  animation: 'Idle',
+                  scale: 0.42,
+                  anchorX: 0.51,
+                  anchorY: 0.72,
+                },
+                {
+                  skeletonUrl: sk,
+                  atlasUrl: at,
+                  skin: 'Mini_Barie',
+                  animation: 'Idle',
+                  scale: 0.46,
+                  anchorX: 0.27,
+                  anchorY: 0.88,
+                },
+                {
+                  skeletonUrl: sk,
+                  atlasUrl: at,
+                  skin: 'Mini_Aya',
+                  animation: 'Idle',
+                  scale: 0.46,
+                  anchorX: 0.74,
+                  anchorY: 0.88,
+                },
+              ]),
+            )
+            .then(handle => {
+              if (token !== spineMountToken || !spineHost.isConnected) {
+                handle.destroy();
+                return;
+              }
+              activeSpines.push(handle);
+            })
+            .catch(() => {});
+        }
+      },
+    },
+    {
+      section: 'frontier',
+      title: prefs.ui === 'zh-CN' ? '次元剧情' : prefs.ui === 'zh-TW' ? '次元劇情' : c.lobbyBtnFrontier,
+      bg: sprite('storymenu_btn_3_bg'),
+      light: sprite('StoryMenu_Btn_3_Light'),
+      lightColor: '#5ab3fd',
+      themeClass: 'theme-blue',
+      buildDiorama: host => {
+        const u = sprite('StoryMenu_Btn_3_Deco');
+        if (u) {
+          const im = el('img', 'diorama-drone');
+          im.src = u;
+          im.alt = '';
+          host.append(im);
+        }
+      },
+    },
+    {
+      section: 'replay',
+      title: prefs.ui === 'zh-CN' ? '再次查看' : prefs.ui === 'zh-TW' ? '再次查看' : c.lobbyBtnReplay,
+      bg: sprite('StoryMenu_Btn_4_BG'),
+      light: sprite('StoryMenu_Btn_4_Light'),
+      lightColor: '#946640',
+      themeClass: 'theme-sepia',
+      buildDiorama: host => {
+        const u1 = sprite('StoryMenu_Btn_4_Deco_1');
+        const u2 = sprite('StoryMenu_Btn_4_Deco_2');
+        if (u2) {
+          const im = el('img', 'diorama-photo-l');
+          im.src = u2;
+          im.alt = '';
+          host.append(im);
+        }
+        if (u1) {
+          const im = el('img', 'diorama-photo-r');
+          im.src = u1;
+          im.alt = '';
+          host.append(im);
+        }
+      },
+    },
+  ];
+
+  const bottomBar = el('nav', 'lobby-bottom-bar');
+  bottomBar.append(el('div', 'lobby-under-glow'));
+  for (const item of entries) {
+    const btn = el('button', `lobby-entry-btn ${item.themeClass}`);
+    btn.type = 'button';
+    btn.dataset.section = item.section;
+
+    const screen = el('div', 'lobby-btn-screen');
+    if (maskUrl) {
+      screen.style.webkitMaskImage = `url("${maskUrl}")`;
+      screen.style.maskImage = `url("${maskUrl}")`;
+    }
+    if (item.bg) {
+      const bgImg = el('img', 'lobby-btn-bg');
+      bgImg.src = item.bg;
+      bgImg.alt = '';
+      screen.append(bgImg);
+    }
+    if (stripeUrl) {
+      const st = el('img', 'lobby-btn-stripe');
+      st.src = stripeUrl;
+      st.alt = '';
+      screen.append(st);
+    }
+    const diorama = el('div', 'lobby-btn-diorama');
+    item.buildDiorama(diorama);
+    screen.append(diorama);
+    btn.append(screen);
+
+    // Exact Unity Btm lights: Light_C (tinted base light) + symmetric Light_L & Light_R
+    if (baseLightUrl) {
+      const cLight = el('div', 'lobby-btn-light-c');
+      cLight.style.backgroundColor = item.lightColor;
+      cLight.style.webkitMaskImage = `url("${baseLightUrl}")`;
+      cLight.style.maskImage = `url("${baseLightUrl}")`;
+      btn.append(cLight);
+    }
+    if (item.light) {
+      const lImg = el('img', 'lobby-btn-light left');
+      lImg.src = item.light;
+      lImg.alt = '';
+      const rImg = el('img', 'lobby-btn-light right');
+      rImg.src = item.light;
+      rImg.alt = '';
+      btn.append(lImg, rImg);
+    }
+
+    const pedestal = el('div', 'lobby-btn-pedestal');
+    if (pedestalUrl) {
+      const pBg = el('img', 'lobby-btn-pedestal-bg');
+      pBg.src = pedestalUrl;
+      pBg.alt = '';
+      pedestal.append(pBg);
+    }
+    pedestal.append(el('span', 'lobby-entry-title', item.title));
+    btn.append(pedestal);
+
+    btn.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      if (item.section === 'main') mainViewMode = 'seasons';
+      currentSection = item.section;
+      renderTheater();
+    });
+    bottomBar.append(btn);
+  }
+
+  view.append(leftDoor, rightDoor, boothWrap, bottomBar);
+  theaterStage.append(view);
+}
+
+// ============================================================================
+// Reusable Art-Deco Cinema Poster Card (Exact MainStoryChapterSlot 9-Slice Frame!)
+// ============================================================================
+function createPosterCard(
+  chapter: ChapterGroup,
+  index: number,
+  section: Exclude<TheaterSection, 'lobby'>,
+  opts: {showWhiteTitlePill: boolean; showNumericBadge: boolean},
+): HTMLButtonElement {
+  const c = copy(prefs.ui);
+  const meta = chapterMeta(chapter);
+  const watched = chapterWatchedCount(chapter);
+  const total = chapter.episodes.length;
+
+  const card = el('button', 'poster-card');
+  card.type = 'button';
+  card.dataset.chapterId = chapter.id;
+
+  // Exact Unity MainStoryChapterSlot/Panel/GaugeBase (storychapter_gauge.png)
+  const gaugeUrl = sprite('storychapter_gauge');
+  if (gaugeUrl) {
+    const gImg = el('img', 'poster-gauge-glow');
+    gImg.src = gaugeUrl;
+    gImg.alt = '';
+    card.append(gImg);
+  }
+
+  // Exact Unity MainStoryChapterSlot/Panel/Base (storychapter_base.png 9-sliced border=(0,197,0,231)!)
+  const baseFrame = el('div', 'poster-native-frame');
+  const baseUrl = sprite('storychapter_base');
+  if (baseUrl) {
+    baseFrame.style.borderImageSource = `url("${baseUrl}")`;
+  }
+  card.append(baseFrame);
+
+  // NumberLayout pos=(0, +658.91)
+  const topNum = el('div', 'poster-top-num');
+  if (meta?.isBonus) {
+    topNum.append(el('span', 'poster-bonus-text', c.bonusBadge));
+  } else {
+    const chNum = opts.showNumericBadge ? (meta?.chapterOrder || index + 1) : index + 1;
+    const digitsFrag = buildStoryDigits(chNum, true);
+    if (digitsFrag) topNum.append(digitsFrag);
+    else topNum.append(el('span', 'poster-num-fallback', String(chNum).padStart(2, '0')));
+  }
+  card.append(topNum);
+
+  // Pos: 812x1137 inner movie poster window
+  const artWindow = el('div', 'poster-art-window');
+  const coverUrl = chapterCover(chapter);
+  if (coverUrl) {
+    const img = el('img', 'poster-art-img');
+    img.src = coverUrl;
+    img.alt = chapter.title;
+    img.loading = 'lazy';
+    artWindow.append(img);
+  } else {
+    artWindow.append(el('div', 'poster-art-fallback', chapter.title));
+  }
+
+  if (opts.showWhiteTitlePill || !coverUrl) {
+    artWindow.append(el('div', 'poster-white-banner', chapter.title));
+  } else {
+    artWindow.append(el('div', 'poster-hover-caption', chapter.title));
+  }
+  card.append(artWindow);
+
+  // EpisodeCount pos=(0, -624): Now #fdea89 / Slash #62867e / Max #fdea89
+  const bottomCount = el('div', `poster-bottom-count${total > 0 && watched >= total ? ' is-done' : ''}`);
+  bottomCount.append(
+    el('span', 'pc-now', String(watched)),
+    el('span', 'pc-slash', '/'),
+    el('span', 'pc-max', String(total)),
+  );
+  card.append(bottomCount);
+
+  card.addEventListener('click', () => {
+    if (chapter.episodes.length === 1) {
+      theaterAudio.playSfx('sfxClick');
+      requestOpenEpisode(chapter.episodes[0]);
+      return;
+    }
+    theaterAudio.playSfx('sfxEnterEpisodeList');
+    selectedChapter = {section, category: chapter.category, chapterId: chapter.id};
+    renderTheater();
+  });
+
+  return card;
+}
+
+function buildPosterStrip(
+  chapters: readonly ChapterGroup[],
+  section: Exclude<TheaterSection, 'lobby'>,
+  opts: {showWhiteTitlePill: boolean; showNumericBadge: boolean},
+): HTMLDivElement {
+  const wrap = el('div', 'poster-strip-wrap');
+  const strip = el('div', 'poster-strip');
+  attachHorizontalWheel(strip);
+
+  chapters.forEach((ch, idx) => {
+    strip.append(createPosterCard(ch, idx, section, opts));
+  });
+
+  wrap.append(strip);
+  return wrap;
+}
+
+// ============================================================================
+// Screen 2A: Main Story Season Select (05_main_story) & Chapter Wall (06_main_chapters)
+// ============================================================================
+function renderMainStory() {
+  const mainCat = categoryById.get(101);
+  const allChapters = mainCat?.chapters ?? [];
+  const seasons = new Map<number, ChapterGroup[]>();
+  for (const ch of allChapters) {
+    const s = chapterMeta(ch)?.seasonUid || (ch.chapterUid >= 101200 ? 2 : 1);
+    const list = seasons.get(s) ?? [];
+    list.push(ch);
+    seasons.set(s, list);
+  }
+  const seasonNums = [...seasons.keys()].sort((a, b) => a - b);
+  if (!seasons.has(activeMainSeason) && seasonNums.length) {
+    activeMainSeason = seasonNums[0];
+  }
+
+  const view = el('section', `theater-subview main-${mainViewMode}`);
+  const bg = el('img', 'theater-scene-bg dimmed');
+  bg.src = sprite('storymenu_bg');
+  bg.alt = '';
+  view.append(bg);
+
+  if (mainViewMode === 'seasons') {
+    // Exact StorySeasonSlot prefab: SeasonStoryChapterSlot_Slot (9-sliced) + ScreenMask + ScreenFrame (9-sliced)
+    const seasonArea = el('div', 'season-cards-area');
+    attachHorizontalWheel(seasonArea);
+    const slotBaseUrl = sprite('SeasonStoryChapterSlot_Slot');
+    const slotFrameUrl = sprite('SeasonStoryChapterSlot_SlotFrame');
+    const pat1Url = sprite('SeasonStoryChapterSlot_Pattern_1');
+
+    for (const s of seasonNums) {
+      const list = seasons.get(s) ?? [];
+      const card = el('button', 'season-crt-card');
+      card.type = 'button';
+      card.dataset.season = String(s);
+
+      if (slotBaseUrl) {
+        const baseDiv = el('div', 'season-slot-base');
+        baseDiv.style.borderImageSource = `url("${slotBaseUrl}")`;
+        card.append(baseDiv);
+      }
+
+      const screen = el('div', 'season-crt-screen');
+      const coverUrl = mediaUrl(storyUi.seasons[String(s)]?.coverUrl) || (list[0] ? chapterCover(list[0]) : '');
+      if (coverUrl) {
+        const im = el('img', 'season-crt-img');
+        im.src = coverUrl;
+        im.alt = `Season ${s}`;
+        screen.append(im);
+      }
+      if (pat1Url) {
+        const pat = el('div', 'season-crt-pattern');
+        pat.style.backgroundImage = `url("${pat1Url}")`;
+        screen.append(pat);
+      }
+      card.append(screen);
+
+      if (slotFrameUrl) {
+        const frameDiv = el('div', 'season-slot-frame');
+        frameDiv.style.borderImageSource = `url("${slotFrameUrl}")`;
+        card.append(frameDiv);
+      }
+
+      card.append(
+        el('span', 'crt-cinema-mark', prefs.ui === 'en' ? 'CINEMA' : prefs.ui === 'ja' ? 'シネマ' : '影院'),
+      );
+
+      const badge = el('div', 'season-crt-badge');
+      const numSpan = el('span', 'season-crt-num');
+      const digits = buildStoryDigits(s, false);
+      if (digits) numSpan.append(digits);
+      else numSpan.textContent = String(s);
+      badge.append(numSpan, el('span', 'season-crt-word', prefs.ui === 'en' ? 'SEASON' : prefs.ui === 'ja' ? 'シーズン' : '赛季'));
+      card.append(badge);
+
+      card.addEventListener('click', () => {
+        theaterAudio.playSfx('sfxClick');
+        activeMainSeason = s;
+        mainViewMode = 'chapters';
+        renderTheater();
+      });
+      seasonArea.append(card);
+    }
+
+    const rightBooth = createTicketBooth({placement: 'right'});
+    view.append(seasonArea, rightBooth);
+  } else {
+    // 06_main_chapters.png: Clean full-width horizontal movie poster gallery!
+    const visibleChapters = seasons.get(activeMainSeason) ?? [];
+    if (seasonNums.length > 1) {
+      const pillBar = el('div', 'floating-filter-bar');
+      for (const s of seasonNums) {
+        const btn = el(
+          'button',
+          `tc-filter-pill${s === activeMainSeason ? ' active' : ''}`,
+          prefs.ui === 'en' ? `Season ${s}` : prefs.ui === 'ja' ? `シーズン ${s}` : `第 ${s} 季`,
+        );
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          theaterAudio.playSfx('sfxClick');
+          activeMainSeason = s;
+          renderTheater();
+        });
+        pillBar.append(btn);
+      }
+      view.append(pillBar);
+    }
+    view.append(buildPosterStrip(visibleChapters, 'main', {showWhiteTitlePill: false, showNumericBadge: true}));
+  }
+
+  theaterStage.append(view);
+}
+
+// ============================================================================
+// Screen 2B: Hero Story 2-Row Film-Reel Shelf (Exact Match to 08_hero_list.png)
+// ============================================================================
+function renderHeroesView() {
+  const c = copy(prefs.ui);
+  const view = el('section', 'heroes-view');
+
+  const shelfBg = sprite('hero_list_bg');
+  if (shelfBg) {
+    const bg = el('img', 'theater-scene-bg hero-shelf-bg');
+    bg.src = shelfBg;
+    bg.alt = '';
+    view.append(bg);
+  }
+
+  const availableCats = HERO_SECTION_CATEGORIES.filter(id => categoryById.has(id));
+  if (!availableCats.includes(activeHeroCategory) && availableCats.length) {
+    activeHeroCategory = availableCats[0];
+  }
+
+  // Top-right cream-green filter pills matching 08_hero_list.png
+  const controls = el('div', 'heroes-controls');
+  const subtabs = el('div', 'heroes-pill-group');
+  for (const id of availableCats) {
+    const g = categoryById.get(id)!;
+    const btn = el('button', `tc-filter-pill${id === activeHeroCategory ? ' active' : ''}`, g.title);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      activeHeroCategory = id;
+      renderTheater();
+    });
+    subtabs.append(btn);
+  }
+
+  const persWrap = el('div', 'heroes-pill-group');
+  const allBtn = el('button', `tc-filter-pill${activePersonality === 'ALL' ? ' active' : ''}`, c.allPersonalities);
+  allBtn.type = 'button';
+  allBtn.addEventListener('click', () => {
+    theaterAudio.playSfx('sfxClick');
+    activePersonality = 'ALL';
+    renderTheater();
+  });
+  persWrap.append(allBtn);
+
+  for (const p of PERSONALITIES) {
+    const btn = el('button', `tc-filter-pill${activePersonality === p.id ? ' active' : ''}`, p.labels[prefs.ui]);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      activePersonality = p.id;
+      renderTheater();
+    });
+    persWrap.append(btn);
+  }
+  controls.append(subtabs, persWrap);
+  view.append(controls);
+
+  // 2-Row Horizontal Film-Reel Display Shelf
+  const shelf = el('div', 'heroes-reel-shelf');
+  attachHorizontalWheel(shelf);
+
+  const activeCat = categoryById.get(activeHeroCategory);
+  const chapters = (activeCat?.chapters ?? []).filter(ch => {
+    if (activePersonality === 'ALL') return true;
+    return chapterMeta(ch)?.personality === activePersonality;
+  });
+
+  // Exact StoryMenuHeroListSlot prefab: pink FilmCase_1 + FilmCase_Back + HeroSlot + Film_4 strip
+  const pinkCaseUrl = sprite('StoryMenuHeroListSlot_FilmCase_1');
+  const caseBackUrl = sprite('StoryMenuHeroListSlot_FilmCase_Back');
+
+  for (const ch of chapters) {
+    const meta = chapterMeta(ch);
+    const portraitUrl = mediaUrl(meta?.portraitUrl || meta?.coverUrl);
+    const watched = chapterWatchedCount(ch);
+    const total = ch.episodes.length;
+
+    const card = el('button', 'film-reel-card');
+    card.type = 'button';
+
+    const disc = el('div', 'reel-disc-wrap');
+    if (caseBackUrl) {
+      const bk = el('img', 'reel-case-back');
+      bk.src = caseBackUrl;
+      bk.alt = '';
+      bk.loading = 'lazy';
+      disc.append(bk);
+    }
+    if (pinkCaseUrl) {
+      const caseImg = el('img', 'reel-case-img');
+      caseImg.src = pinkCaseUrl;
+      caseImg.alt = '';
+      caseImg.loading = 'lazy';
+      disc.append(caseImg);
+    }
+    const ring = el('div', 'reel-portrait-ring');
+    if (portraitUrl) {
+      const pImg = el('img', 'reel-portrait-img');
+      pImg.src = portraitUrl;
+      pImg.alt = ch.title;
+      pImg.loading = 'lazy';
+      ring.append(pImg);
+    }
+    disc.append(ring);
+
+    const prog = el('span', `reel-progress-pill${total > 0 && watched >= total ? ' done' : ''}`, `${watched}/${total}`);
+    disc.append(prog);
+
+    const stripName = el('div', 'reel-filmstrip-name');
+    stripName.append(el('span', 'reel-name-text', ch.title));
+    card.append(disc, stripName);
+
+    card.addEventListener('click', () => {
+      if (ch.episodes.length === 1) {
+        theaterAudio.playSfx('sfxClick');
+        requestOpenEpisode(ch.episodes[0]);
+      } else {
+        theaterAudio.playSfx('sfxEnterEpisodeList');
+        selectedChapter = {section: 'heroes', category: ch.category, chapterId: ch.id};
+        renderTheater();
+      }
+    });
+    shelf.append(card);
+  }
+
+  view.append(shelf);
+  theaterStage.append(view);
+}
+
+// ============================================================================
+// Screen 2C: Rerun Cinema Preview Stage (Exact Match to 12_rerun_events.png)
+// ============================================================================
+function renderRerunView() {
+  const c = copy(prefs.ui);
+  const rerunCatIds = [107, 108].filter(id => categoryById.has(id));
+  if (!rerunCatIds.includes(activeRerunCategory) && rerunCatIds.length) {
+    activeRerunCategory = rerunCatIds[0];
+  }
+  const activeCat = categoryById.get(activeRerunCategory);
+  const chapters = activeCat?.chapters ?? [];
+  if (!chapters.length) {
+    currentSection = 'lobby';
+    renderTheater();
+    return;
+  }
+
+  const featured = chapters.find(ch => ch.id === activeRerunChapterId) ?? chapters[0];
+  activeRerunChapterId = featured.id;
+
+  const view = el('section', 'rerun-view');
+  const bgUrl = sprite('rerun_bg');
+  if (bgUrl) {
+    const bg = el('img', 'theater-scene-bg rerun-cinema-bg');
+    bg.src = bgUrl;
+    bg.alt = '';
+    view.append(bg);
+  }
+
+  const openFeatured = () => {
+    if (featured.episodes.length === 1) {
+      theaterAudio.playSfx('sfxClick');
+      requestOpenEpisode(featured.episodes[0]);
+    } else {
+      theaterAudio.playSfx('sfxEnterEpisodeList');
+      selectedChapter = {section: 'rerun', category: featured.category, chapterId: featured.id};
+      renderTheater();
+    }
+  };
+
+  // Left: Stylized Glowing Event Title + Episode Preview Summary
+  const info = el('div', 'rerun-left-info');
+  info.append(
+    el('h2', 'rerun-logo-title', featured.title),
+    el(
+      'p',
+      'rerun-synopsis',
+      featured.episodes
+        .slice(0, 4)
+        .map((e, i) => `${i + 1}. ${episodeTitle(e, prefs.ui)}`)
+        .join('\n') + (featured.episodes.length > 4 ? `\n… (${c.episodesCount(featured.episodes.length)})` : ''),
+    ),
+  );
+
+  // Right: Framed Cinema Screen aligned right into windowstoryrerun_background.png
+  const screenBtn = el('button', 'rerun-screen-viewport');
+  screenBtn.type = 'button';
+  screenBtn.addEventListener('click', openFeatured);
+  const cover = chapterCover(featured);
+  if (cover) {
+    const img = el('img', 'rerun-screen-img');
+    img.src = cover;
+    img.alt = featured.title;
+    screenBtn.append(img);
+  } else {
+    screenBtn.append(el('div', 'poster-art-fallback', featured.title));
+  }
+
+  // Native WindowStoryRerun_Btn_1 green CTA button (9-sliced border 124,0,122,0)
+  const enterBtn = el('button', 'rerun-enter-btn');
+  enterBtn.type = 'button';
+  const enterBgUrl = sprite('WindowStoryRerun_Btn_1');
+  if (enterBgUrl) enterBtn.style.borderImageSource = `url("${enterBgUrl}")`;
+  enterBtn.append(svgIcon('play'), el('span', undefined, prefs.ui === 'zh-CN' ? '入场' : prefs.ui === 'zh-TW' ? '入場' : c.enterWatch));
+  enterBtn.addEventListener('click', openFeatured);
+
+  // Bottom Teal Category Tabs (native WindowStoryRerun_Btn_3 active / Btn_4 dim) + StoryRerunSlot Strip
+  const bottomDock = el('div', 'rerun-bottom-dock');
+  const tabRow = el('div', 'rerun-cat-tabs');
+  const tabOnUrl = sprite('WindowStoryRerun_Btn_3');
+  const tabOffUrl = sprite('WindowStoryRerun_Btn_4');
+  for (const id of rerunCatIds) {
+    const g = categoryById.get(id)!;
+    const isAct = id === activeRerunCategory;
+    const label = id === 107 ? (prefs.ui === 'zh-CN' ? '主题剧院' : prefs.ui === 'zh-TW' ? '主題劇院' : g.title) : g.title;
+    const btn = el('button', `rerun-teal-tab${isAct ? ' active' : ''}`, label);
+    btn.type = 'button';
+    const tUrl = isAct ? tabOnUrl : tabOffUrl;
+    if (tUrl) btn.style.backgroundImage = `url("${tUrl}")`;
+    btn.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      activeRerunCategory = id;
+      activeRerunChapterId = null;
+      renderTheater();
+    });
+    tabRow.append(btn);
+  }
+  bottomDock.append(tabRow);
+
+  const checkUrl = sprite('WindowStoryRerun_Icon_Check_1');
+  const scroller = el('div', 'rerun-banner-scroll');
+  attachHorizontalWheel(scroller);
+  for (const ch of chapters) {
+    const chW = chapterWatchedCount(ch);
+    const chT = ch.episodes.length;
+    const pct = chT > 0 ? Math.round((chW / chT) * 100) : 0;
+    const isSel = ch.id === featured.id;
+    const slot = el('button', `rerun-slot${isSel ? ' active' : ''}`);
+    slot.type = 'button';
+
+    const thumbWrap = el('div', 'rerun-slot-thumb');
+    const url = chapterCover(ch);
+    if (url) {
+      const img = el('img', 'rerun-slot-img');
+      img.src = url;
+      img.alt = ch.title;
+      img.loading = 'lazy';
+      thumbWrap.append(img);
+    } else {
+      thumbWrap.append(el('div', 'poster-art-fallback', ch.title));
+    }
+    if (isSel) {
+      const chkWrap = el('div', 'rerun-sel-check');
+      if (checkUrl) {
+        const ci = el('img');
+        ci.src = checkUrl;
+        ci.alt = '✓';
+        chkWrap.append(ci);
+      } else {
+        chkWrap.textContent = '✓';
+      }
+      thumbWrap.append(chkWrap);
+    }
+    thumbWrap.append(el('div', 'rerun-slot-title', ch.title));
+
+    const bar = el('div', 'rerun-slot-bar');
+    const fill = el('div', 'rerun-slot-bar-fill');
+    fill.style.width = `${pct}%`;
+    bar.append(fill);
+
+    slot.append(thumbWrap, bar, el('div', 'rerun-slot-count', `${chW} / ${chT}`));
+    slot.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      if (activeRerunChapterId === ch.id) {
+        openFeatured();
+      } else {
+        activeRerunChapterId = ch.id;
+        renderTheater();
+      }
+    });
+    scroller.append(slot);
+  }
+  bottomDock.append(scroller);
+
+  view.append(info, screenBtn, enterBtn, bottomDock);
+  theaterStage.append(view);
+}
+
+// ============================================================================
+// Screen 2D: Dimension (09_dimension) & Story Replay (10_replay) with Left Booth
+// ============================================================================
+function renderTabbedPosterView(section: 'frontier' | 'replay') {
+  const catIds = (section === 'frontier' ? FRONTIER_SECTION_CATEGORIES : REPLAY_SECTION_CATEGORIES).filter(id =>
+    categoryById.has(id),
+  );
+  let activeId = section === 'frontier' ? activeFrontierCategory : activeReplayCategory;
+  if (!catIds.includes(activeId) && catIds.length) {
+    activeId = catIds[0];
+    if (section === 'frontier') activeFrontierCategory = activeId;
+    else activeReplayCategory = activeId;
+  }
+
+  const view = el('section', `theater-subview booth-left-view section-${section}`);
+  const bg = el('img', 'theater-scene-bg dimmed');
+  bg.src = sprite('storymenu_bg');
+  bg.alt = '';
+  view.append(bg);
+
+  // Far-left StoryChapterTabGroup: native storytab_back pole + storytab_btnbase1/2 + storytab_btnicon!
+  if (catIds.length > 1) {
+    const rail = el('aside', 'replay-pole-rail');
+    const pole = el('div', 'replay-pole-bar');
+    const poleUrl = sprite('storytab_back');
+    if (poleUrl) pole.style.backgroundImage = `url("${poleUrl}")`;
+    rail.append(pole);
+    const btnIconUrl = sprite('storytab_btnicon');
+    const tabOn = sprite('storytab_btnbase1');
+    const tabOff = sprite('storytab_btnbase2');
+    for (const id of catIds) {
+      const g = categoryById.get(id)!;
+      const isActive = id === activeId;
+      const btn = el('button', `replay-pole-tab${isActive ? ' active' : ''}`);
+      btn.type = 'button';
+      const baseSrc = isActive ? tabOn : tabOff;
+      if (baseSrc) btn.style.backgroundImage = `url("${baseSrc}")`;
+      if (isActive && btnIconUrl) {
+        const ic = el('img', 'replay-tab-icon');
+        ic.src = btnIconUrl;
+        ic.alt = '';
+        btn.append(ic);
+      }
+      btn.append(el('span', 'replay-tab-label', g.title));
+      btn.addEventListener('click', () => {
+        theaterAudio.playSfx('sfxClick');
+        if (section === 'frontier') activeFrontierCategory = id;
+        else activeReplayCategory = id;
+        renderTheater();
+      });
+      rail.append(btn);
+    }
+    view.append(rail);
+  }
+
+  // Left-slid Renewa Booth (matches 09_dimension.png & 10_replay.png!)
+  const leftBooth = createTicketBooth({placement: catIds.length > 1 ? 'left-tabbed' : 'left'});
+  view.append(leftBooth);
+
+  // Right-side horizontal movie poster strip with crisp white title pill
+  const activeCat = categoryById.get(activeId);
+  const stripContainer = el('div', 'booth-side-posters');
+  stripContainer.append(
+    buildPosterStrip(activeCat?.chapters ?? [], section, {showWhiteTitlePill: true, showNumericBadge: false}),
+  );
+  view.append(stripContainer);
+  theaterStage.append(view);
+}
+
+// ============================================================================
+// Screen 3: Episode List Theater (Exact Match to 07_episode_list.png)
+// ============================================================================
+function renderEpisodeList() {
+  if (!selectedChapter) return;
+  const c = copy(prefs.ui);
+  const cat = categoryById.get(selectedChapter.category);
+  if (!cat) {
+    selectedChapter = null;
+    renderTheater();
+    return;
+  }
+  const chIndex = cat.chapters.findIndex(x => x.id === selectedChapter!.chapterId);
+  const chapter = chIndex >= 0 ? cat.chapters[chIndex] : cat.chapters[0];
+  if (!chapter) {
+    selectedChapter = null;
+    renderTheater();
+    return;
+  }
+
+  const view = el('section', 'episodes-view');
+  const meta = chapterMeta(chapter);
+
+  // Layer 1 (Back): Live ScenarioPage_Background_Back Spine (exact Unity anim=Idle_2, sc=0.80!)
+  const backSpineHost = el('div', 'ep-auditorium-back');
+  // Layer 3 (Front): Live ScenarioPage_Background_Front Spine (exact Unity anim=Idle_1, sc=0.80!)
+  const frontSpineHost = el('div', 'ep-auditorium-front');
+
+  const backRef = storyUi.spines?.scenariopage_back;
+  const frontRef = storyUi.spines?.scenariopage_front;
+  if (backRef) {
+    const token = spineMountToken;
+    void import('./theater-spine.ts')
+      .then(({mountTheaterSpine}) =>
+        mountTheaterSpine(backSpineHost, {
+          skeletonUrl: mediaUrl(backRef.skeletonUrl),
+          atlasUrl: mediaUrl(backRef.atlasUrl),
+          width: 2560,
+          height: 1440,
+          animation: 'Idle_2',
+          scale: 0.8,
+          anchorX: 0.5,
+          anchorY: 0.503,
+        }),
+      )
+      .then(handle => {
+        if (token !== spineMountToken || !backSpineHost.isConnected) {
+          handle.destroy();
+          return;
+        }
+        activeSpines.push(handle);
+      })
+      .catch(() => {});
+  }
+  if (frontRef) {
+    const token = spineMountToken;
+    void import('./theater-spine.ts')
+      .then(({mountTheaterSpine}) =>
+        mountTheaterSpine(frontSpineHost, {
+          skeletonUrl: mediaUrl(frontRef.skeletonUrl),
+          atlasUrl: mediaUrl(frontRef.atlasUrl),
+          width: 2560,
+          height: 1440,
+          animation: 'Idle_1',
+          scale: 0.8,
+          anchorX: 0.5,
+          anchorY: 0.503,
+        }),
+      )
+      .then(handle => {
+        if (token !== spineMountToken || !frontSpineHost.isConnected) {
+          handle.destroy();
+          return;
+        }
+        activeSpines.push(handle);
+      })
+      .catch(() => {});
+  }
+
+  // Layer 2 (Middle): WindowEpisodeList/BGPanel/Center at EXACT Unity pos=(+226.81, +195.06)!
+  const screenStage = el('div', 'ep-cinema-screen-stage');
+  const chNum = chapter.category === 101 ? (meta?.chapterOrder || chIndex + 1) : chIndex + 1;
+  const neonHeader = el('div', 'ep-neon-header');
+  const numRow = el('div', 'ep-neon-num-row');
+  const titleDecoUrl = sprite('StoryRerun_Title_Deco');
+  if (titleDecoUrl) {
+    const dL = el('img', 'ep-title-deco left');
+    dL.src = titleDecoUrl;
+    dL.alt = '';
+    numRow.append(dL);
+  }
+  const numBox = el('div', 'ep-neon-num');
+  if (meta?.isBonus) {
+    numBox.textContent = c.bonusBadge;
+  } else {
+    const digits = buildStoryDigits(chNum, false);
+    if (digits) numBox.append(digits);
+    else numBox.textContent = String(chNum);
+  }
+  numRow.append(numBox);
+  if (titleDecoUrl) {
+    const dR = el('img', 'ep-title-deco right');
+    dR.src = titleDecoUrl;
+    dR.alt = '';
+    numRow.append(dR);
+  }
+  neonHeader.append(numRow, el('h2', 'ep-neon-title', chapter.title));
+
+  const projectionBox = el('div', 'ep-projection-screen');
+  const coverUrl = chapterCover(chapter);
+  if (coverUrl) {
+    const img = el('img', 'ep-projection-img');
+    img.src = coverUrl;
+    img.alt = chapter.title;
+    projectionBox.append(img);
+  } else {
+    projectionBox.append(el('div', 'poster-art-fallback', chapter.title));
+  }
+  const gridOverlay = el('div', 'ep-projection-grid');
+  const patLineUrl = sprite('PopUpContentStoryUnlock_Pattern_Line');
+  if (patLineUrl) gridOverlay.style.backgroundImage = `url("${patLineUrl}")`;
+  projectionBox.append(gridOverlay);
+  screenStage.append(neonHeader, projectionBox);
+
+  // Prev / Next Chapter Neon Pink Chevrons
+  if (chIndex > 0) {
+    const prevCh = el('button', 'ep-neon-chevron prev');
+    prevCh.type = 'button';
+    prevCh.title = cat.chapters[chIndex - 1].title;
+    prevCh.append(svgIcon('prev'));
+    prevCh.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      selectedChapter = {...selectedChapter!, chapterId: cat.chapters[chIndex - 1].id};
+      renderTheater();
+    });
+    view.append(prevCh);
+  }
+  if (chIndex < cat.chapters.length - 1) {
+    const nextCh = el('button', 'ep-neon-chevron next');
+    nextCh.type = 'button';
+    nextCh.title = cat.chapters[chIndex + 1].title;
+    nextCh.append(svgIcon('next'));
+    nextCh.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      selectedChapter = {...selectedChapter!, chapterId: cat.chapters[chIndex + 1].id};
+      renderTheater();
+    });
+    view.append(nextCh);
+  }
+
+  // Layer 4 (Bottom Dock): Exact EpisodeSlot prefab with all 5 native layered ticket sprites!
+  const bottomDock = el('div', 'ep-ticket-dock');
+  const watched = chapterWatchedCount(chapter);
+  const total = chapter.episodes.length;
+  const listHead = el('div', 'ep-list-header');
+  const iconUrl = sprite('Story_Icon_List');
+  if (iconUrl) {
+    const ic = el('img', 'ep-list-icon');
+    ic.src = iconUrl;
+    ic.alt = '';
+    listHead.append(ic);
+  }
+  const countPill = el('span', 'ep-count-pill');
+  const epCountIcon = sprite('StoryMenu_Icon_EpisodeCount');
+  if (epCountIcon) {
+    const ci = el('img', 'ep-count-icon-img');
+    ci.src = epCountIcon;
+    ci.alt = '';
+    countPill.append(ci);
+  } else {
+    countPill.append(el('span', 'ep-bars-icon'));
+  }
+  countPill.append(el('span', undefined, `${watched} / ${total}`));
+  listHead.append(el('span', 'ep-list-label', c.screeningList), countPill);
+  bottomDock.append(listHead);
+
+  const strip = el('div', 'ep-ticket-strip');
+  attachHorizontalWheel(strip);
+  const outBaseUrl = sprite('Story_Ticket_OutBase');
+  const outEdgeUrl = sprite('Story_Ticket_OutEdge');
+  const inBaseUrl = sprite('story_ticket_inbase');
+  const inEdgeUrl = sprite('story_ticket_inedge');
+  const ticketHead = sprite('Story_Ticket_Head');
+  const episodeWord = prefs.ui === 'en' ? 'EPISODE' : prefs.ui === 'ja' ? 'エピソード' : '片段';
+
+  chapter.episodes.forEach((ep, idx) => {
+    const isDone = completedSet.has(ep.uid);
+    const bm = !isDone ? bookmarkMap.get(ep.uid) : undefined;
+    const pct = bm ? Math.max(1, Math.min(99, Math.round(bm.progress * 100))) : 0;
+
+    const ticket = el('button', `cinema-ticket${isDone ? ' is-watched' : ''}${bm ? ' has-resume' : ''}`);
+    ticket.type = 'button';
+    ticket.dataset.episodeUid = String(ep.uid);
+
+    // 1. Native 9-sliced Story_Ticket_OutBase (border 151,0,22,0)
+    const outBase = el('div', 'ticket-out-base');
+    if (outBaseUrl) outBase.style.borderImageSource = `url("${outBaseUrl}")`;
+    ticket.append(outBase);
+
+    // 2. Native 9-sliced Story_Ticket_OutEdge (border 85,0,39,0)
+    const outEdge = el('div', 'ticket-out-edge');
+    if (outEdgeUrl) outEdge.style.borderImageSource = `url("${outEdgeUrl}")`;
+    ticket.append(outEdge);
+
+    // 3. Native story_ticket_inbase + story_ticket_inedge (contains real pink leaves & 3 stars!)
+    if (inBaseUrl) {
+      const ib = el('img', 'ticket-in-base');
+      ib.src = inBaseUrl;
+      ib.alt = '';
+      ticket.append(ib);
+    }
+    if (inEdgeUrl) {
+      const ie = el('img', 'ticket-in-edge');
+      ie.src = inEdgeUrl;
+      ie.alt = '';
+      ticket.append(ie);
+    }
+
+    // 4. Native Story_Ticket_Head + Story_NumberFont digits
+    const headCloud = el('div', 'ticket-head-cloud');
+    if (ticketHead) {
+      const hImg = el('img', 'ticket-head-bg');
+      hImg.src = ticketHead;
+      hImg.alt = '';
+      headCloud.append(hImg);
+    }
+    const numSpan = el('span', 'ticket-head-num');
+    const digits = buildStoryDigits(idx + 1, false);
+    if (digits) numSpan.append(digits);
+    else numSpan.textContent = String(idx + 1);
+    headCloud.append(numSpan);
+    ticket.append(headCloud);
+
+    // 5. Text_Subtitle (#af535f) + Text_Name (#4a3030) + optional resume badge
+    const content = el('div', 'ticket-text-layer');
+    content.append(
+      el('span', 'ticket-subtitle', episodeWord),
+      el('p', 'ticket-title', episodeTitle(ep, prefs.ui)),
+    );
+    if (bm) {
+      content.append(el('span', 'ticket-resume-tag', c.statusResume(pct)));
+    }
+    ticket.append(content);
+
+    ticket.addEventListener('click', () => {
+      theaterAudio.playSfx('sfxClick');
+      requestOpenEpisode(ep);
+    });
+    strip.append(ticket);
+  });
+
+  bottomDock.append(strip);
+  view.append(backSpineHost, screenStage, frontSpineHost, bottomDock);
+  theaterStage.append(view);
+}
+
+// ============================================================================
+// Master Render Dispatcher
+// ============================================================================
+function renderTheater() {
+  clearActiveSpines();
+  renderPortraitGuard();
+  renderTopbar();
+  theaterStage.replaceChildren();
+
+  if (selectedChapter) {
+    theaterAudio.setBgm('bgmEpisodeList');
+    renderEpisodeList();
+    return;
+  }
+  theaterAudio.setBgm('bgmTheater');
+  switch (currentSection) {
+    case 'main':
+      renderMainStory();
+      break;
+    case 'heroes':
+      renderHeroesView();
+      break;
+    case 'rerun':
+      renderRerunView();
+      break;
+    case 'frontier':
+      renderTabbedPosterView('frontier');
+      break;
+    case 'replay':
+      renderTabbedPosterView('replay');
+      break;
+    default:
+      renderLobby();
+      break;
+  }
+}
+
+// ============================================================================
+// Native Trickcal Popup Chrome Builder (PopupOption Style)
+// ============================================================================
+function closeModal() {
+  activeModal?.remove();
+  activeModal = null;
+}
+
+function createTrickcalModal(title: string, options?: {wide?: boolean; onDismiss?: () => void}): {
+  backdrop: HTMLDivElement;
+  popup: HTMLDivElement;
+  body: HTMLDivElement;
+} {
+  closeModal();
+  const backdrop = el('div', 'tc-modal-backdrop');
+  const popup = el('div', `tc-popup${options?.wide ? ' wide' : ''}`);
+  popup.setAttribute('role', 'dialog');
+  popup.setAttribute('aria-modal', 'true');
+
+  const header = el('div', 'tc-popup-header');
+  const leafL = sprite('popupHeaderLeft');
+  const leafR = sprite('popupHeaderRight');
+  if (leafL) {
+    const maskL = el('span', 'tc-popup-leaf-l');
+    maskL.style.webkitMaskImage = `url("${leafL}")`;
+    maskL.style.maskImage = `url("${leafL}")`;
+    header.append(maskL);
+  }
+  if (leafR) {
+    const maskR = el('span', 'tc-popup-leaf-r');
+    maskR.style.webkitMaskImage = `url("${leafR}")`;
+    maskR.style.maskImage = `url("${leafR}")`;
+    header.append(maskR);
+  }
+  header.append(el('h2', 'tc-popup-title', title));
+
+  const closeBtn = el('button', 'tc-popup-close');
+  closeBtn.type = 'button';
+  const closeIconUrl = sprite('popupCloseIcon');
+  if (closeIconUrl) {
+    const img = el('img');
+    img.src = closeIconUrl;
+    img.alt = '×';
+    closeBtn.append(img);
+  } else {
+    closeBtn.textContent = '×';
+  }
+  const dismiss = () => {
+    closeModal();
+    options?.onDismiss?.();
+  };
+  closeBtn.addEventListener('click', dismiss);
+  backdrop.addEventListener('click', e => {
+    if (e.target === backdrop) dismiss();
+  });
+  header.append(closeBtn);
+
+  const body = el('div', 'tc-popup-body');
+  popup.append(header, body);
+  backdrop.append(popup);
+  document.body.append(backdrop);
+  activeModal = backdrop;
+  return {backdrop, popup, body};
+}
+
+// ============================================================================
+// First-Visit Player Name Onboarding Modal
+// ============================================================================
+function openOnboardingModal(onDone?: () => void) {
+  const c = copy(prefs.ui);
+  const defName = defaultPlayerName(prefs.ui);
+  const {body} = createTrickcalModal(c.welcomeTitle, {
+    onDismiss: () => {
+      markPlayerNamePrompted();
+      renderTopbar();
+      onDone?.();
+    },
+  });
+
+  const form = el('form');
+  form.style.display = 'flex';
+  form.style.flexDirection = 'column';
+  form.style.gap = '12px';
+
+  const group = el('div', 'tc-group-box');
+  group.append(el('div', 'tc-group-head', c.nameLabel));
+  const input = el('input', 'tc-input profile-input');
   input.type = 'text';
   input.maxLength = MAX_PLAYER_NAME_LENGTH;
   input.setAttribute('autocomplete', 'nickname');
-  input.placeholder = c.profileNamePlaceholder;
-  input.value = storedName ?? '';
-  field.append(input);
-  form.append(field, el('p', 'profile-hint', c.profileNameHint));
+  input.placeholder = c.namePlaceholder;
+  input.value = readStoredPlayerName() ?? '';
+  group.append(input, el('p', 'tc-hint', c.nameHint));
 
-  if (!options.onboarding) {
-    const cacheBox = el('div', 'cache-section');
-    const cacheHead = el('div', 'cache-head');
-    cacheHead.append(el('span', 'cache-title', c.cacheSectionTitle));
-    const clearCacheBtn = el('button', 'text-btn cache-clear-btn', c.cacheClear);
-    clearCacheBtn.type = 'button';
-    cacheHead.append(clearCacheBtn);
-    const cacheStatus = el('p', 'cache-status', c.cacheLoading);
-    cacheBox.append(cacheHead, cacheStatus);
-    form.append(cacheBox);
+  const actions = el('div', 'tc-popup-actions');
+  const skipBtn = el('button', 'tc-btn secondary', c.skipDefault(defName));
+  skipBtn.type = 'button';
+  skipBtn.addEventListener('click', () => {
+    markPlayerNamePrompted();
+    closeModal();
+    renderTopbar();
+    onDone?.();
+  });
+  const saveBtn = el('button', 'tc-btn primary', c.saveEnter);
+  saveBtn.type = 'submit';
+  actions.append(skipBtn, saveBtn);
 
-    const refreshStats = () => {
+  form.append(group, actions);
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const clean = sanitizePlayerName(input.value);
+    if (clean) savePlayerName(clean);
+    else markPlayerNamePrompted();
+    closeModal();
+    renderTopbar();
+    onDone?.();
+  });
+
+  body.append(form);
+  queueMicrotask(() => input.focus());
+}
+
+// ============================================================================
+// Unified Trickcal PopupOption Settings Modal (Profile + Perf Panel + Lang + Cache)
+// ============================================================================
+function openSettingsModal(initialTab: 'general' | 'langCache' = 'general') {
+  const c = copy(prefs.ui);
+  const {popup, body} = createTrickcalModal(c.settingsTitle, {wide: true});
+
+  let activeTab = initialTab;
+  const tabBar = el('div', 'tc-popup-tabs');
+  popup.insertBefore(tabBar, body);
+
+  const renderTabsAndBody = () => {
+    const curC = copy(prefs.ui);
+    const curPc = perfCopy(prefs.ui);
+    tabBar.replaceChildren();
+    body.replaceChildren();
+
+    const makeTab = (id: 'general' | 'langCache', label: string) => {
+      const btn = el('button', `tc-popup-tab${activeTab === id ? ' active' : ''}`, label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        activeTab = id;
+        renderTabsAndBody();
+      });
+      return btn;
+    };
+    tabBar.append(makeTab('general', curC.tabGeneral), makeTab('langCache', curC.tabLangCache));
+
+    if (activeTab === 'general') {
+      // 1. Player Name Card
+      const nameBox = el('div', 'tc-group-box');
+      nameBox.append(el('div', 'tc-group-head', curC.nameLabel));
+      const form = el('form');
+      form.style.display = 'flex';
+      form.style.gap = '8px';
+      const input = el('input', 'tc-input profile-input');
+      input.type = 'text';
+      input.maxLength = MAX_PLAYER_NAME_LENGTH;
+      input.setAttribute('autocomplete', 'nickname');
+      input.placeholder = curC.namePlaceholder;
+      input.value = readStoredPlayerName() ?? '';
+      const saveBtn = el('button', 'tc-btn primary', curC.save);
+      saveBtn.type = 'submit';
+      form.append(input, saveBtn);
+      form.addEventListener('submit', e => {
+        e.preventDefault();
+        const clean = sanitizePlayerName(input.value);
+        savePlayerName(clean ?? '');
+        renderTopbar();
+        closeModal();
+      });
+      nameBox.append(form, el('p', 'tc-hint', curC.nameHint));
+      body.append(nameBox);
+
+      // 2. Performance Panel Toggle (Default OFF, synced with Player PopupDialogueSetting)
+      const perfBox = el('div', 'tc-group-box');
+      perfBox.append(el('div', 'tc-group-head', `${curPc.sectionTitle} · ${curPc.rowName}`));
+      const perfRow = el('div', 'tc-option-row');
+      const perfEnabled = readPerfPanelEnabled();
+      const makePerfBtn = (val: boolean, label: string) => {
+        const btn = el('button', `tc-radio-btn${perfEnabled === val ? ' selected' : ''}`);
+        btn.type = 'button';
+        btn.dataset.perfToggle = val ? 'on' : 'off';
+        btn.append(el('span', 'radio-dot'), el('span', undefined, label));
+        btn.addEventListener('click', () => {
+          setGlobalPerfPanel(val);
+          renderTabsAndBody();
+        });
+        return btn;
+      };
+      perfRow.append(makePerfBtn(false, curPc.off), makePerfBtn(true, curPc.on));
+      perfBox.append(perfRow);
+      body.append(perfBox);
+    } else {
+      // 1. UI Language
+      const uiBox = el('div', 'tc-group-box');
+      uiBox.append(el('div', 'tc-group-head', curC.uiLangLabel));
+      const uiRow = el('div', 'tc-option-row');
+      for (const item of TEXT_LANGS) {
+        const btn = el('button', `tc-radio-btn${prefs.ui === item.code ? ' selected' : ''}`);
+        btn.type = 'button';
+        btn.append(el('span', 'radio-dot'), el('span', undefined, item.label));
+        btn.addEventListener('click', () => {
+          savePrefs({...prefs, ui: item.code});
+          rebuildModel();
+          renderTheater();
+          popup.querySelector('.tc-popup-title')!.textContent = copy(prefs.ui).settingsTitle;
+          renderTabsAndBody();
+        });
+        uiRow.append(btn);
+      }
+      uiBox.append(uiRow);
+      body.append(uiBox);
+
+      // 2. Story Language
+      const stBox = el('div', 'tc-group-box');
+      stBox.append(el('div', 'tc-group-head', curC.storyLangLabel));
+      const stRow = el('div', 'tc-option-row');
+      for (const item of TEXT_LANGS) {
+        const btn = el('button', `tc-radio-btn${prefs.story === item.code ? ' selected' : ''}`);
+        btn.type = 'button';
+        btn.append(el('span', 'radio-dot'), el('span', undefined, item.label));
+        btn.addEventListener('click', () => {
+          savePrefs({...prefs, story: item.code});
+          renderTabsAndBody();
+        });
+        stRow.append(btn);
+      }
+      stBox.append(stRow);
+      body.append(stBox);
+
+      // 3. Voice Language
+      const vBox = el('div', 'tc-group-box');
+      vBox.append(el('div', 'tc-group-head', curC.voiceLangLabel));
+      const vRow = el('div', 'tc-option-row');
+      for (const item of VOICE_LANGS) {
+        const btn = el('button', `tc-radio-btn${prefs.voice === item.code ? ' selected' : ''}`);
+        btn.type = 'button';
+        btn.append(el('span', 'radio-dot'), el('span', undefined, item.label));
+        btn.addEventListener('click', () => {
+          savePrefs({...prefs, voice: item.code});
+          renderTabsAndBody();
+        });
+        vRow.append(btn);
+      }
+      vBox.append(vRow);
+      body.append(vBox);
+
+      // 4. Global Cache Status & Clear
+      const cacheBox = el('div', 'tc-group-box');
+      const cacheHead = el('div', 'tc-group-head');
+      cacheHead.append(el('span', undefined, curC.cacheTitle));
+      const clearBtn = el('button', 'tc-btn danger-soft cache-clear-btn', curC.cacheClear);
+      clearBtn.type = 'button';
+      cacheHead.append(clearBtn);
+      const statusP = el('p', 'tc-hint cache-status', curC.cacheLoading);
+      cacheBox.append(cacheHead, statusP);
+      body.append(cacheBox);
+
       void getGlobalCacheStats().then(stats => {
-        if (!backdrop.isConnected) return;
+        if (!statusP.isConnected) return;
         if (!stats.supported) {
-          cacheStatus.textContent = c.cacheUnsupported;
-          clearCacheBtn.disabled = true;
+          statusP.textContent = curC.cacheUnsupported;
+          clearBtn.disabled = true;
           return;
         }
         const mb =
           typeof stats.usageBytes === 'number' && stats.usageBytes > 0
             ? (stats.usageBytes / (1024 * 1024)).toFixed(1)
             : null;
-        cacheStatus.textContent = c.cacheSummary(stats.entries, stats.mediaEntries, stats.dataEntries, mb);
-        clearCacheBtn.disabled = stats.entries === 0;
+        statusP.textContent = curC.cacheSummary(stats.entries, stats.mediaEntries, stats.dataEntries, mb);
+        clearBtn.disabled = stats.entries === 0;
       });
-    };
-    refreshStats();
-
-    clearCacheBtn.addEventListener('click', () => {
-      clearCacheBtn.disabled = true;
-      void clearGlobalCaches().then(() => {
-        if (!backdrop.isConnected) return;
-        cacheStatus.textContent = c.cacheCleared;
+      clearBtn.addEventListener('click', () => {
+        clearBtn.disabled = true;
+        void clearGlobalCaches().then(() => {
+          if (!statusP.isConnected) return;
+          statusP.textContent = curC.cacheCleared;
+        });
       });
-    });
-  }
-
-  const actions = el('div', 'resume-actions');
-  const secondaryBtn = el(
-    'button',
-    'resume-btn resume-btn--secondary',
-    options.onboarding ? c.profileSkipDefault(defName) : c.resumeCancel,
-  );
-  secondaryBtn.type = 'button';
-  const primaryBtn = el(
-    'button',
-    'resume-btn resume-btn--primary',
-    options.onboarding ? c.profileSaveEnter : c.profileSave,
-  );
-  primaryBtn.type = 'submit';
-  actions.append(secondaryBtn, primaryBtn);
-  form.append(actions);
-
-  card.append(head, form);
-  backdrop.append(card);
-
-  const finish = () => {
-    closeResumeModal();
-    updateProfileButton();
-    options.onDone?.();
+    }
   };
 
-  const dismiss = () => {
-    if (options.onboarding) markPlayerNamePrompted();
-    finish();
-  };
-
-  backdrop.addEventListener('click', ev => {
-    if (ev.target === backdrop) dismiss();
-  });
-  closeBtn.addEventListener('click', dismiss);
-  secondaryBtn.addEventListener('click', dismiss);
-
-  form.addEventListener('submit', ev => {
-    ev.preventDefault();
-    const clean = sanitizePlayerName(input.value);
-    if (clean) savePlayerName(clean);
-    else if (options.onboarding) markPlayerNamePrompted();
-    else savePlayerName('');
-    finish();
-  });
-
-  const mountTarget = (document.fullscreenElement as HTMLElement | null) ?? root;
-  mountTarget.append(backdrop);
-  activeModal = backdrop;
-  input.focus();
-  input.select();
+  renderTabsAndBody();
 }
 
-function updateProfileButton() {
-  const c = copy[prefs.ui];
-  const display = resolvePlayerName(null, undefined, prefs.ui);
-  profileBtnLabel.textContent = display;
-  profileBtn.title = c.profileBtnTitle;
-  profileBtn.setAttribute('aria-label', `${c.profileBtnTitle}: ${display}`);
-}
+// ============================================================================
+// Breakpoint Resume Modal (PopupOption Style)
+// ============================================================================
+function openResumeModal(ep: SiteEpisode, bookmark: EpisodeBookmark) {
+  const c = copy(prefs.ui);
+  const pct = Math.max(1, Math.min(99, Math.round(bookmark.progress * 100)));
+  const {body} = createTrickcalModal(c.resumeTitle);
 
-function launchEpisode(
-  e: SiteEpisode,
-  fullscreen = false,
-  push = true,
-  resumeEventUid?: number,
-) {
-  const href = base + '?episode=' + e.uid;
-  lastFocusHref = href;
-  if (push) history.pushState({}, '', href);
-  else history.replaceState({}, '', href);
-  showReplay(e, fullscreen, resumeEventUid);
-}
+  const box = el('div', 'tc-group-box');
+  box.append(
+    el('div', 'tc-group-head', `${sanitizeDisplayText(ep.chapterTitle)} · ${episodeTitle(ep, prefs.ui)}`),
+    el('p', 'tc-hint', c.resumeBody(pct, bookmark.snippet ?? '')),
+  );
 
-function showResumeModal(
-  e: SiteEpisode,
-  bookmark: EpisodeBookmark,
-  fullscreen: boolean,
-  push: boolean,
-  onCancel?: () => void,
-) {
-  closeResumeModal();
-  const c = copy[prefs.ui];
-  const pct = formatBookmarkPercent(bookmark.progress);
-  const titleText = episodeTitle(e, prefs.ui);
-  const chText = sanitizeDisplayText(e.chapterTitle);
-
-  const backdrop = el('div', 'resume-backdrop');
-  backdrop.setAttribute('role', 'dialog');
-  backdrop.setAttribute('aria-modal', 'true');
-  backdrop.setAttribute('aria-label', c.resumeTitle);
-
-  const card = el('div', 'resume-modal');
-
-  const head = el('div', 'resume-head');
-  const titleBlock = el('div', 'resume-head-text');
-  if (chText && chText !== titleText) {
-    titleBlock.append(el('span', 'resume-eyebrow', chText));
-  }
-  titleBlock.append(el('h2', 'resume-heading', c.resumeTitle));
-  const closeBtn = el('button', 'resume-close');
-  closeBtn.type = 'button';
-  closeBtn.setAttribute('aria-label', c.resumeCancel);
-  closeBtn.append(iconSvg('clear'));
-  head.append(titleBlock, closeBtn);
-
-  const body = el('div', 'resume-body');
-  body.append(el('div', 'resume-ep-title', titleText));
-
-  const progressRow = el('div', 'resume-progress-row');
-  progressRow.append(el('span', 'resume-progress-label', c.resumeProgress(pct)));
-  const barTrack = el('div', 'resume-progress-track');
-  const barFill = el('div', 'resume-progress-fill');
-  barFill.style.width = `${pct}%`;
-  barTrack.append(barFill);
-  body.append(progressRow, barTrack);
-
-  if (bookmark.snippet) {
-    const quote = el('p', 'resume-snippet');
-    quote.textContent = bookmark.speaker
-      ? `${bookmark.speaker}：「${bookmark.snippet}」`
-      : `「${bookmark.snippet}」`;
-    body.append(quote);
-  }
-
-  const actions = el('div', 'resume-actions');
-  const restartBtn = el('button', 'resume-btn resume-btn--secondary', c.resumeRestart);
+  const actions = el('div', 'tc-popup-actions');
+  const restartBtn = el('button', 'tc-btn secondary', c.resumeRestart);
   restartBtn.type = 'button';
-  const continueBtn = el('button', 'resume-btn resume-btn--primary');
-  continueBtn.type = 'button';
-  continueBtn.append(iconSvg('play'), el('span', undefined, c.resumeContinue));
-  actions.append(restartBtn, continueBtn);
-
-  card.append(head, body, actions);
-  backdrop.append(card);
-
-  const dismiss = () => {
-    closeResumeModal();
-    onCancel?.();
-  };
-
-  backdrop.addEventListener('click', ev => {
-    if (ev.target === backdrop) dismiss();
-  });
-  closeBtn.addEventListener('click', dismiss);
-
-  continueBtn.addEventListener('click', () => {
-    closeResumeModal();
-    launchEpisode(e, fullscreen, push, bookmark.eventUid);
-  });
-
   restartBtn.addEventListener('click', () => {
-    closeResumeModal();
-    clearEpisodeBookmark(e.uid);
-    bookmarks.delete(e.uid);
-    launchEpisode(e, fullscreen, push);
+    clearEpisodeBookmark(ep.uid);
+    closeModal();
+    launchEpisode(ep);
   });
 
-  const mountTarget = (document.fullscreenElement as HTMLElement | null) ?? root;
-  mountTarget.append(backdrop);
-  activeModal = backdrop;
-  continueBtn.focus();
+  const contBtn = el('button', 'tc-btn primary', `${c.resumeContinue} (${pct}%)`);
+  contBtn.type = 'button';
+  contBtn.addEventListener('click', () => {
+    closeModal();
+    launchEpisode(ep, {eventUid: bookmark.eventUid, resume: true});
+  });
+
+  actions.append(restartBtn, contBtn);
+  body.append(box, actions);
 }
 
-function openEpisode(
-  e: SiteEpisode,
-  fullscreen = false,
-  push = true,
-  onCancel?: () => void,
-) {
-  syncProgressFromStorage();
-  const bookmark = getEpisodeBookmark(e.uid);
-  if (bookmark) {
-    showResumeModal(e, bookmark, fullscreen, push, onCancel);
-    return;
-  }
-  launchEpisode(e, fullscreen, push);
-}
+// ============================================================================
+// Search Modal (PopupOption Style)
+// ============================================================================
+function openSearchModal() {
+  const c = copy(prefs.ui);
+  const {body} = createTrickcalModal(c.searchTitle, {wide: true});
 
-function createEpisodeRow(
-  e: SiteEpisode,
-  indexLabel: string | null,
-  options: {compact?: boolean; contextBadge?: string; gridMode?: boolean} = {},
-): HTMLAnchorElement {
-  const c = copy[prefs.ui];
-  const card = el('a', options.gridMode ? 'story-card story-card--grid' : 'story-card');
-  card.href = base + '?episode=' + e.uid;
-  const isWatched = watchedUids.has(e.uid);
-  const bookmark = bookmarks.get(e.uid);
-  const bookmarkPct = bookmark ? formatBookmarkPercent(bookmark.progress) : 0;
-  if (isWatched) card.classList.add('is-watched');
-  if (bookmark) card.classList.add('is-in-progress');
+  const box = el('div', 'tc-group-box');
+  const input = el('input', 'tc-input');
+  input.type = 'search';
+  input.placeholder = c.searchPlaceholder;
+  box.append(input);
 
-  const primaryTitle = episodeTitle(e, prefs.ui);
-  const secondary = episodeSecondaryTitle(e, prefs.ui, prefs.story);
-  const voice = voiceAvailability(e);
-
-  if (options.gridMode) {
-    const cleanChapter = sanitizeDisplayText(e.chapterTitle);
-    const topMeta = el('div', 'card-top');
-    const eyebrowText =
-      options.contextBadge ??
-      (cleanChapter && cleanChapter !== primaryTitle
-        ? cleanChapter
-        : indexLabel !== null
-          ? `#${indexLabel}`
-          : '');
-    if (eyebrowText) topMeta.append(el('span', 'card-eyebrow', eyebrowText));
-    const badges = el('span', 'card-badges');
-    if (voice === 'jpn') badges.append(el('span', 'pill pill--voice', c.voiceJpnOnly));
-    else if (voice === 'kor') badges.append(el('span', 'pill pill--voice', c.voiceKorOnly));
-    if (bookmark) badges.append(el('span', 'pill pill--progress', c.inProgressTag(bookmarkPct)));
-    if (isWatched) badges.append(el('span', 'pill pill--watched', c.watchedTag));
-    if (badges.childElementCount) topMeta.append(badges);
-
-    const titleEl = el('strong', 'card-title', primaryTitle);
-    const footRow = el('div', 'card-foot');
-    footRow.append(el('small', 'card-uid', `#${e.uid}`));
-    const playCue = el('span', 'play-cue');
-    playCue.append(iconSvg('play'));
-    footRow.append(playCue);
-
-    if (topMeta.childElementCount) card.append(topMeta);
-    card.append(titleEl);
-    if (secondary) card.append(el('span', 'card-secondary', secondary));
-    if (bookmark) {
-      const bar = el('div', 'card-progress-bar');
-      const fill = el('div', 'card-progress-fill');
-      fill.style.width = `${bookmarkPct}%`;
-      bar.append(fill);
-      card.append(bar);
-    }
-    card.append(footRow);
-  } else {
-    if (indexLabel !== null) {
-      const idx = el('span', 'ep-index');
-      if (isWatched && !bookmark) {
-        idx.append(iconSvg('check'));
-        idx.title = c.watchedTag;
-      } else {
-        idx.textContent = indexLabel;
-      }
-      card.append(idx);
-    }
-
-    const body = el('div', 'ep-body');
-    const titleLine = el('div', 'ep-title-line');
-    titleLine.append(el('strong', 'ep-title', primaryTitle));
-    if (options.contextBadge) {
-      titleLine.append(el('span', 'pill pill--context', options.contextBadge));
-    }
-    body.append(titleLine);
-
-    if (secondary) body.append(el('span', 'ep-secondary', secondary));
-
-    const meta = el('div', 'ep-meta');
-    meta.append(el('small', 'ep-uid', `#${e.uid}`));
-    if (voice === 'jpn') meta.append(el('span', 'pill pill--voice', c.voiceJpnOnly));
-    else if (voice === 'kor') meta.append(el('span', 'pill pill--voice', c.voiceKorOnly));
-    if (bookmark) meta.append(el('span', 'pill pill--progress', c.inProgressTag(bookmarkPct)));
-    if (isWatched) meta.append(el('span', 'pill pill--watched', c.watchedTag));
-    body.append(meta);
-
-    if (bookmark) {
-      const bar = el('div', 'card-progress-bar');
-      const fill = el('div', 'card-progress-fill');
-      fill.style.width = `${bookmarkPct}%`;
-      bar.append(fill);
-      body.append(bar);
-    }
-
-    const arrow = el('span', 'play-cue');
-    arrow.append(iconSvg('play'));
-
-    card.append(body, arrow);
-  }
-
-  card.addEventListener('click', event => {
-    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    openEpisode(e, true, true);
-  });
-
-  return card;
-}
-
-function renderRecentStrip() {
-  const c = copy[prefs.ui];
-  const items = recentUids
-    .map(uid => episodeByUid.get(uid))
-    .filter((e): e is SiteEpisode => Boolean(e));
-  if (!items.length || searchInput.value.trim()) {
-    recentStrip.hidden = true;
-    recentStrip.replaceChildren();
-    return;
-  }
-  recentStrip.hidden = false;
-  recentStrip.replaceChildren();
-
-  const barHead = el('div', 'recent-head');
-  barHead.append(el('span', 'recent-label', c.recentHeading));
-  const clearBtn = el('button', 'text-btn', c.clearRecent);
-  clearBtn.type = 'button';
-  clearBtn.addEventListener('click', () => {
-    recentUids = [];
-    clearRecentEpisodes();
-    renderRecentStrip();
-  });
-  barHead.append(clearBtn);
-
-  const rail = el('div', 'recent-rail');
-  const frag = document.createDocumentFragment();
-  for (const ep of items) {
-    const chip = el('a', 'recent-chip');
-    chip.href = base + '?episode=' + ep.uid;
-    const ch = sanitizeDisplayText(ep.chapterTitle);
-    const t = episodeTitle(ep, prefs.ui);
-    const bm = bookmarks.get(ep.uid);
-    const chipIcon = el('span', 'recent-play');
-    chipIcon.append(iconSvg('play'));
-    const textWrap = el('span', 'recent-text');
-    textWrap.append(el('strong', undefined, t));
-    const subParts: string[] = [];
-    if (ch && ch !== t) subParts.push(ch);
-    if (bm) subParts.push(`${formatBookmarkPercent(bm.progress)}%`);
-    if (subParts.length) textWrap.append(el('small', undefined, subParts.join(' · ')));
-    chip.append(chipIcon, textWrap);
-    chip.addEventListener('click', event => {
-      if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      openEpisode(ep, true, true);
-    });
-    frag.append(chip);
-  }
-  rail.append(frag);
-  recentStrip.append(barHead, rail);
-}
-
-function renderCategoryTabs() {
-  const frag = document.createDocumentFragment();
-  for (const cat of categories) {
-    const active = cat.category === activeCategoryId;
-    const btn = el('button', active ? 'cat-tab is-active' : 'cat-tab');
-    btn.type = 'button';
-    btn.setAttribute('role', 'tab');
-    btn.setAttribute('aria-selected', String(active));
-    btn.append(el('span', 'cat-tab-name', cat.title), el('span', 'cat-tab-count', String(cat.episodes.length)));
-    btn.addEventListener('click', () => {
-      if (activeCategoryId === cat.category && !searchInput.value.trim()) return;
-      activeCategoryId = cat.category;
-      chapterFilterText = '';
-      if (searchInput.value.trim()) searchScope = 'category';
-      persistViewState();
-      renderCategoryTabs();
-      renderWorkspace();
-    });
-    frag.append(btn);
-  }
-  categoryRail.replaceChildren(frag);
-}
-
-function renderSearchResults(query: string) {
-  const c = copy[prefs.ui];
-  const activeCat = getActiveCategory();
-  const sourceCategories =
-    searchScope === 'category' && activeCat ? [activeCat] : categories;
-  const tokens = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-
-  interface FlatMatch {
-    cat: CategoryGroup;
-    chapter: ChapterGroup;
-    ep: SiteEpisode;
-    epPos: number;
-  }
-
-  const allMatches: FlatMatch[] = [];
-  for (const cat of sourceCategories) {
-    for (const ch of cat.chapters) {
-      for (let i = 0; i < ch.episodes.length; i++) {
-        const ep = ch.episodes[i];
-        const haystack = searchIndex.get(ep.uid) ?? '';
-        if (tokens.every(t => haystack.includes(t))) {
-          allMatches.push({cat, chapter: ch, ep, epPos: i});
-        }
-      }
-    }
-  }
-
-  const totalMatches = allMatches.length;
-
-  const bar = el('div', 'search-bar-summary');
-  bar.append(el('div', 'search-summary-text', c.searchSummary(totalMatches, query)));
-  const controls = el('div', 'search-scope-controls');
-  if (activeCat) {
-    const scopeAll = el('button', searchScope === 'all' ? 'scope-pill is-active' : 'scope-pill', c.searchScopeAll);
-    scopeAll.type = 'button';
-    scopeAll.addEventListener('click', () => {
-      searchScope = 'all';
-      renderWorkspace();
-    });
-    const scopeCat = el(
-      'button',
-      searchScope === 'category' ? 'scope-pill is-active' : 'scope-pill',
-      `${c.searchScopeCategory} (${activeCat.title})`,
-    );
-    scopeCat.type = 'button';
-    scopeCat.addEventListener('click', () => {
-      searchScope = 'category';
-      renderWorkspace();
-    });
-    controls.append(scopeAll, scopeCat);
-  }
-  const clearBtn = el('button', 'text-btn', c.searchClear);
-  clearBtn.type = 'button';
-  clearBtn.addEventListener('click', () => {
-    searchInput.value = '';
-    searchClearBtn.hidden = true;
-    searchShortcut.hidden = false;
-    renderWorkspace();
-  });
-  controls.append(clearBtn);
-  bar.append(controls);
-  workspace.append(bar);
-
-  if (!totalMatches) {
-    workspace.append(el('div', 'empty-state', c.empty));
-    return;
-  }
-
-  const resultsContainer = el('div', 'search-results');
-  const sectionLists = new Map<number, HTMLElement>();
-  const categoryTotals = new Map<number, number>();
-  for (const m of allMatches) {
-    categoryTotals.set(m.cat.category, (categoryTotals.get(m.cat.category) ?? 0) + 1);
-  }
-
-  let renderedCount = 0;
-  let loadMoreWrap: HTMLElement | undefined;
-
-  const appendBatch = () => {
-    const slice = allMatches.slice(renderedCount, renderedCount + SEARCH_PAGE_SIZE);
-    renderedCount += slice.length;
-
-    const batchFrags = new Map<HTMLElement, DocumentFragment>();
-    const newSectionsFrag = document.createDocumentFragment();
-
-    for (const {cat, chapter, ep, epPos} of slice) {
-      let listEl = sectionLists.get(cat.category);
-      if (!listEl) {
-        const section = el('section', 'search-group');
-        const groupHead = el('div', 'search-group-head');
-        groupHead.append(
-          el('h2', undefined, cat.title),
-          el('span', 'count-pill', c.episodeCount(categoryTotals.get(cat.category) ?? 0)),
-        );
-        listEl = el('div', 'episode-list');
-        section.append(groupHead, listEl);
-        sectionLists.set(cat.category, listEl);
-        newSectionsFrag.append(section);
-      }
-      let frag = batchFrags.get(listEl);
-      if (!frag) {
-        frag = document.createDocumentFragment();
-        batchFrags.set(listEl, frag);
-      }
-      const idxLabel = chapter.episodes.length > 1 ? String(epPos + 1).padStart(2, '0') : null;
-      const context = chapter.title !== episodeTitle(ep, prefs.ui) ? chapter.title : undefined;
-      frag.append(createEpisodeRow(ep, idxLabel, {contextBadge: context}));
-    }
-
-    for (const [listEl, frag] of batchFrags) listEl.append(frag);
-    if (newSectionsFrag.childNodes.length) resultsContainer.append(newSectionsFrag);
-
-    loadMoreWrap?.remove();
-    const remaining = totalMatches - renderedCount;
-    if (remaining > 0) {
-      loadMoreWrap = el('div', 'load-more-wrap');
-      const moreBtn = el('button', 'load-more-btn', c.searchLoadMore(remaining));
-      moreBtn.type = 'button';
-      moreBtn.addEventListener('click', appendBatch);
-      loadMoreWrap.append(moreBtn);
-      resultsContainer.append(loadMoreWrap);
-    } else {
-      loadMoreWrap = undefined;
-    }
-  };
-
-  appendBatch();
-  workspace.append(resultsContainer);
-}
-
-function buildChapterStage(cat: CategoryGroup, activeChapter: ChapterGroup, activeChapterIdx: number): HTMLElement {
-  const c = copy[prefs.ui];
-  const stage = el('section', 'chapter-stage');
-  const watchedCount = activeChapter.episodes.filter(ep => watchedUids.has(ep.uid)).length;
-
-  let bookmarkedIdx = -1;
-  let latestBookmarkAt = -1;
-  activeChapter.episodes.forEach((ep, idx) => {
-    const bm = bookmarks.get(ep.uid);
-    if (bm && bm.updatedAt >= latestBookmarkAt) {
-      latestBookmarkAt = bm.updatedAt;
-      bookmarkedIdx = idx;
-    }
-  });
-
-  const firstUnwatchedIdx = activeChapter.episodes.findIndex(ep => !watchedUids.has(ep.uid));
-  let ctaEpisode = activeChapter.episodes[0];
-  let ctaLabel = c.playFromStart;
-  if (bookmarkedIdx >= 0) {
-    ctaEpisode = activeChapter.episodes[bookmarkedIdx];
-    const pct = formatBookmarkPercent(bookmarks.get(ctaEpisode.uid)!.progress);
-    ctaLabel = c.continueEpisodeProgress(bookmarkedIdx + 1, pct);
-  } else if (watchedCount > 0 && firstUnwatchedIdx > 0) {
-    ctaEpisode = activeChapter.episodes[firstUnwatchedIdx];
-    ctaLabel = c.continueEpisode(firstUnwatchedIdx + 1);
-  }
-
-  const hero = el('div', 'chapter-hero');
-  const heroInfo = el('div', 'chapter-hero-info');
-  const eyebrowParts = [cat.title];
-  if (cat.category === 101) eyebrowParts.push(c.chapterLabel(activeChapterIdx + 1));
-  heroInfo.append(el('span', 'chapter-eyebrow', eyebrowParts.join(' · ')));
-  heroInfo.append(el('h2', 'chapter-heading', activeChapter.title));
-
-  const heroStats = el('div', 'chapter-stats');
-  heroStats.append(el('span', undefined, c.episodeCount(activeChapter.episodes.length)));
-  if (watchedCount > 0) {
-    heroStats.append(
-      el('span', 'dot', '·'),
-      el('span', 'watched-stat', c.watchedProgress(watchedCount, activeChapter.episodes.length)),
-    );
-  }
-  heroInfo.append(heroStats);
-
-  if (watchedCount > 0) {
-    const track = el('div', 'progress-track');
-    const fill = el('div', 'progress-fill');
-    fill.style.width = `${Math.round((watchedCount / activeChapter.episodes.length) * 100)}%`;
-    track.append(fill);
-    heroInfo.append(track);
-  }
-
-  const cta = el('a', 'primary-play-btn');
-  cta.href = base + '?episode=' + ctaEpisode.uid;
-  cta.append(iconSvg('play'), el('span', undefined, ctaLabel));
-  cta.addEventListener('click', event => {
-    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    openEpisode(ctaEpisode, true, true);
-  });
-
-  hero.append(heroInfo, cta);
-
-  const listEl = el('div', 'episode-list');
-  const frag = document.createDocumentFragment();
-  activeChapter.episodes.forEach((ep, idx) => {
-    frag.append(createEpisodeRow(ep, String(idx + 1).padStart(2, '0')));
-  });
-  listEl.append(frag);
-
-  stage.append(hero, listEl);
-  return stage;
-}
-
-function renderChapterWorkspace(cat: CategoryGroup) {
-  const c = copy[prefs.ui];
-  const initialChapter = getActiveChapter(cat);
-  if (!initialChapter) {
-    workspace.append(el('div', 'empty-state', c.empty));
-    return;
-  }
-
-  let currentChapter = initialChapter;
-  let currentChapterIdx = cat.chapters.findIndex(ch => ch.id === currentChapter.id);
-  const split = el('div', 'master-detail');
-  const railButtons = new Map<string, HTMLButtonElement>();
-  let stageRef: HTMLElement;
-
-  // --- Mobile Chapter Switcher ---
-  const mobileBar = el('div', 'mobile-chapter-bar');
-  const prevChBtn = el('button', 'icon-btn');
-  prevChBtn.type = 'button';
-  prevChBtn.setAttribute('aria-label', c.prevChapter);
-  prevChBtn.append(iconSvg('prev'));
-
-  const mobileSelect = el('select', 'mobile-chapter-select');
-  mobileSelect.setAttribute('aria-label', cat.category === 104 ? c.charactersHeading : c.chaptersHeading);
-  const optFrag = document.createDocumentFragment();
-  cat.chapters.forEach((ch, idx) => {
-    const opt = el('option');
-    opt.value = ch.id;
-    const prefix = cat.category === 101 ? `${String(idx + 1).padStart(2, '0')} · ` : '';
-    opt.textContent = `${prefix}${ch.title} (${ch.episodes.length})`;
-    optFrag.append(opt);
-  });
-  mobileSelect.append(optFrag);
-
-  const nextChBtn = el('button', 'icon-btn');
-  nextChBtn.type = 'button';
-  nextChBtn.setAttribute('aria-label', c.nextChapter);
-  nextChBtn.append(iconSvg('next'));
-
-  const selectChapter = (chapterId: string) => {
-    const nextIdx = cat.chapters.findIndex(ch => ch.id === chapterId);
-    if (nextIdx < 0 || cat.chapters[nextIdx].id === currentChapter.id) return;
-    const prevBtn = railButtons.get(currentChapter.id);
-    if (prevBtn) {
-      prevBtn.classList.remove('is-active');
-      prevBtn.setAttribute('aria-current', 'false');
-    }
-    currentChapter = cat.chapters[nextIdx];
-    currentChapterIdx = nextIdx;
-    selectedChapterByCategory.set(cat.category, currentChapter.id);
-    persistViewState();
-
-    const nextBtn = railButtons.get(currentChapter.id);
-    if (nextBtn) {
-      nextBtn.classList.add('is-active');
-      nextBtn.setAttribute('aria-current', 'true');
-    }
-    mobileSelect.value = currentChapter.id;
-    prevChBtn.disabled = currentChapterIdx <= 0;
-    nextChBtn.disabled = currentChapterIdx >= cat.chapters.length - 1;
-
-    const nextStage = buildChapterStage(cat, currentChapter, currentChapterIdx);
-    stageRef.replaceWith(nextStage);
-    stageRef = nextStage;
-  };
-
-  prevChBtn.disabled = currentChapterIdx <= 0;
-  nextChBtn.disabled = currentChapterIdx >= cat.chapters.length - 1;
-  mobileSelect.value = currentChapter.id;
-
-  prevChBtn.addEventListener('click', () => {
-    const prev = cat.chapters[currentChapterIdx - 1];
-    if (prev) selectChapter(prev.id);
-  });
-  mobileSelect.addEventListener('change', () => selectChapter(mobileSelect.value));
-  nextChBtn.addEventListener('click', () => {
-    const next = cat.chapters[currentChapterIdx + 1];
-    if (next) selectChapter(next.id);
-  });
-
-  mobileBar.append(prevChBtn, mobileSelect, nextChBtn);
-
-  // --- Desktop Left Chapter Rail ---
-  const rail = el('aside', 'chapter-rail');
-  const railHead = el('div', 'rail-head');
-  railHead.append(
-    el('span', 'rail-title', cat.category === 104 ? c.charactersHeading : c.chaptersHeading),
-    el('span', 'count-pill', c.chapterCount(cat.chapters.length)),
-  );
-  rail.append(railHead);
-
-  const railList = el('div', 'chapter-list');
-
-  const renderRailItems = () => {
-    railButtons.clear();
-    const filterQ = chapterFilterText.trim().toLocaleLowerCase();
-    const visible = cat.chapters
-      .map((ch, idx) => ({ch, idx}))
-      .filter(({ch}) => !filterQ || ch.title.toLocaleLowerCase().includes(filterQ) || String(ch.chapterUid).includes(filterQ));
-
-    if (!visible.length) {
-      railList.replaceChildren(el('div', 'rail-empty', c.emptyChapterFilter));
+  const results = el('div', 'tc-search-results');
+  const renderResults = () => {
+    results.replaceChildren();
+    const q = input.value.trim();
+    if (!q) {
+      results.append(el('p', 'tc-hint', c.searchHint(rawEpisodes.length)));
       return;
     }
-
-    const frag = document.createDocumentFragment();
-    for (const {ch, idx} of visible) {
-      const isSelected = ch.id === currentChapter.id;
-      const done = ch.episodes.filter(ep => watchedUids.has(ep.uid)).length;
-      const hasInProgress = ch.episodes.some(ep => bookmarks.has(ep.uid));
-      const btn = el('button', isSelected ? 'chapter-item is-active' : 'chapter-item');
-      btn.type = 'button';
-      btn.setAttribute('aria-current', isSelected ? 'true' : 'false');
-
-      const left = el('div', 'chapter-item-main');
-      if (cat.category === 101) {
-        left.append(el('span', 'chapter-num', String(idx + 1).padStart(2, '0')));
-      }
-      left.append(el('span', 'chapter-name', ch.title));
-
-      const rightClass =
-        done > 0 || hasInProgress ? 'chapter-count has-progress' : 'chapter-count';
-      const rightText = done > 0 ? `${done}/${ch.episodes.length}` : String(ch.episodes.length);
-      btn.append(left, el('span', rightClass, rightText));
-      btn.addEventListener('click', () => selectChapter(ch.id));
-      railButtons.set(ch.id, btn);
-      frag.append(btn);
+    const hits = rawEpisodes.filter(ep => matchesSearch(ep, q, prefs.ui)).slice(0, 60);
+    if (!hits.length) {
+      results.append(el('p', 'tc-hint', c.searchEmpty));
+      return;
     }
-    railList.replaceChildren(frag);
+    for (const ep of hits) {
+      const btn = el('button', 'tc-search-item');
+      btn.type = 'button';
+      const main = el('div', 'tc-search-item-main');
+      main.append(
+        el('span', 'tc-search-item-title', episodeTitle(ep, prefs.ui)),
+        el(
+          'span',
+          'tc-search-item-sub',
+          `${categoryDisplayTitle(ep.category, ep.categoryTitle, prefs.ui)} · ${sanitizeDisplayText(ep.chapterTitle)}`,
+        ),
+      );
+      const badge = el('span', `ticket-status-pill${completedSet.has(ep.uid) ? ' done' : ''}`, completedSet.has(ep.uid) ? c.statusWatched : c.statusPlay);
+      btn.append(main, badge);
+      btn.addEventListener('click', () => {
+        closeModal();
+        requestOpenEpisode(ep);
+      });
+      results.append(btn);
+    }
   };
 
-  if (cat.chapters.length > 12) {
-    const filterInput = el('input', 'rail-filter');
-    filterInput.type = 'search';
-    filterInput.placeholder = c.chapterFilter;
-    filterInput.setAttribute('aria-label', c.chapterFilter);
-    filterInput.value = chapterFilterText;
-    filterInput.addEventListener('input', () => {
-      chapterFilterText = filterInput.value;
-      if (railFilterTimer !== undefined) window.clearTimeout(railFilterTimer);
-      railFilterTimer = window.setTimeout(() => {
-        railFilterTimer = undefined;
-        renderRailItems();
-      }, 60);
-    });
-    rail.append(filterInput);
-  }
-
-  renderRailItems();
-  rail.append(railList);
-
-  stageRef = buildChapterStage(cat, currentChapter, currentChapterIdx);
-  split.append(mobileBar, rail, stageRef);
-  workspace.append(split);
+  input.addEventListener('input', renderResults);
+  body.append(box, results);
+  renderResults();
+  queueMicrotask(() => input.focus());
 }
 
-function renderGridWorkspace(cat: CategoryGroup) {
-  const c = copy[prefs.ui];
-  const watchedCount = cat.episodes.filter(ep => watchedUids.has(ep.uid)).length;
-
-  const head = el('div', 'grid-header');
-  const headInfo = el('div', 'grid-header-info');
-  headInfo.append(el('h2', 'chapter-heading', cat.title));
-  const stats = el('div', 'chapter-stats');
-  stats.append(el('span', undefined, c.episodeCount(cat.episodes.length)));
-  if (watchedCount > 0) {
-    stats.append(el('span', 'dot', '·'), el('span', 'watched-stat', c.watchedProgress(watchedCount, cat.episodes.length)));
+// ============================================================================
+// Replay Player Lifecycle
+// ============================================================================
+function setGlobalPerfPanel(enabled: boolean) {
+  dirPerfPanel?.setEnabled(enabled && activePlayerEpisode === null, false);
+  try {
+    localStorage.setItem('trickcal-storyteller-perf-panel-v1', enabled ? '1' : '0');
+  } catch {
+    // ignore
   }
-  headInfo.append(stats);
-  head.append(headInfo);
-
-  const grid = el('div', 'story-grid');
-  const frag = document.createDocumentFragment();
-  cat.episodes.forEach((ep, idx) => {
-    frag.append(createEpisodeRow(ep, String(idx + 1).padStart(2, '0'), {gridMode: true}));
-  });
-  grid.append(frag);
-
-  workspace.append(head, grid);
-}
-
-function renderWorkspace() {
-  const c = copy[prefs.ui];
-  workspace.replaceChildren();
-  renderRecentStrip();
-
-  if (!catalog) {
-    statusLine.hidden = false;
-    statusLine.textContent = c.loading;
-    return;
-  }
-
-  statusLine.hidden = true;
-  statusLine.textContent = '';
-
-  const query = searchInput.value.trim();
-  if (query) {
-    renderSearchResults(query);
-    return;
-  }
-
-  const activeCat = getActiveCategory();
-  if (!activeCat) {
-    workspace.append(el('div', 'empty-state', c.empty));
-    return;
-  }
-
-  if (activeCat.layout === 'grid') renderGridWorkspace(activeCat);
-  else renderChapterWorkspace(activeCat);
-}
-
-function render() {
-  const c = copy[prefs.ui];
-  document.documentElement.lang = prefs.ui;
-  document.title = `Trickcal · ${c.title}`;
-  heading.textContent = c.title;
-  brandSub.textContent = c.subtitle;
-  totalBadge.textContent = catalog ? c.totalBadge(catalog.episodes.length) : '';
-  totalBadge.hidden = !catalog;
-  searchInput.placeholder = c.search;
-  searchInput.setAttribute('aria-label', c.search);
-  searchClearBtn.setAttribute('aria-label', c.searchClear);
-
-  for (const s of selectors) {
-    const kind = s.dataset.kind as keyof LanguagePreferences;
-    s.value = prefs[kind];
-    s.previousElementSibling!.textContent = c[kind];
-  }
-  updateProfileButton();
-
-  renderCategoryTabs();
-  renderWorkspace();
-}
-
-function updateReplayToolbar(bar: HTMLElement, e: SiteEpisode) {
-  const c = copy[prefs.ui];
-  const navInfo = adjacentEpisodes(categories, e.uid);
-  bar.replaceChildren();
-
-  const back = el('a', 'toolbar-btn');
-  back.href = base;
-  back.append(iconSvg('back'), el('span', 'btn-text', c.back));
-  back.addEventListener('click', event => {
-    event.preventDefault();
-    history.pushState({}, '', base);
-    showDirectory();
-  });
-
-  const meta = el('span', 'replay-meta');
-  const titleText = episodeTitle(e, prefs.ui);
-  const chText = sanitizeDisplayText(e.chapterTitle);
-  meta.textContent = chText && chText !== titleText ? `${chText} · ${titleText}` : titleText;
-  meta.title = meta.textContent;
-
-  bar.append(back, meta);
-
-  if (navInfo && (navInfo.prev || navInfo.next)) {
-    const stepGroup = el('div', 'toolbar-step-group');
-    const prevBtn = el('button', 'toolbar-btn');
-    prevBtn.type = 'button';
-    prevBtn.dataset.action = 'prev';
-    prevBtn.disabled = !navInfo.prev;
-    prevBtn.append(iconSvg('prev'), el('span', 'btn-text', c.prevEpisode));
-    if (navInfo.prev) {
-      prevBtn.title = episodeTitle(navInfo.prev, prefs.ui);
-      prevBtn.addEventListener('click', () => openEpisode(navInfo.prev!, Boolean(document.fullscreenElement), true));
+  if (playerFrame?.contentWindow) {
+    try {
+      playerFrame.contentWindow.postMessage({type: 'trickcal-perf-panel', enabled}, location.origin);
+    } catch {
+      // ignore
     }
-
-    const nextBtn = el('button', 'toolbar-btn');
-    nextBtn.type = 'button';
-    nextBtn.dataset.action = 'next';
-    nextBtn.disabled = !navInfo.next;
-    nextBtn.append(el('span', 'btn-text', c.nextEpisode), iconSvg('next'));
-    if (navInfo.next) {
-      nextBtn.title = episodeTitle(navInfo.next, prefs.ui);
-      nextBtn.addEventListener('click', () => openEpisode(navInfo.next!, Boolean(document.fullscreenElement), true));
-    }
-
-    stepGroup.append(prevBtn, nextBtn);
-    bar.append(stepGroup);
   }
-
-  const full = el('button', 'toolbar-btn');
-  full.type = 'button';
-  full.dataset.action = 'fullscreen';
-  full.append(iconSvg('full'), el('span', 'btn-text', document.fullscreenElement ? c.exitFull : c.full));
-  full.addEventListener('click', () => {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    else void playerHost.requestFullscreen?.().catch(() => {});
-  });
-  fullBtnRef = full;
-  bar.append(full);
-  return back;
 }
 
-function showReplay(e: SiteEpisode, fullscreen = false, resumeEventUid?: number) {
-  const selected = selectPlayback(e, prefs);
-  currentEpisodeUid = e.uid;
-  recentUids = recordRecentEpisode(e.uid);
+function requestOpenEpisode(ep: SiteEpisode) {
+  syncProgress();
+  if (!completedSet.has(ep.uid)) {
+    const bm = getEpisodeBookmark(ep.uid);
+    if (bm && bm.eventUid > 0) {
+      openResumeModal(ep, bm);
+      return;
+    }
+  }
+  launchEpisode(ep);
+}
 
-  directory.hidden = true;
+function launchEpisode(ep: SiteEpisode, opts?: {eventUid?: number; resume?: boolean}) {
+  closeModal();
+  const nextUrl = new URL(location.href);
+  nextUrl.searchParams.set('episode', String(ep.uid));
+  if (location.search !== nextUrl.search) {
+    history.pushState(null, '', nextUrl.pathname + nextUrl.search);
+  }
+  openPlayerStage(ep, opts);
+}
+
+function openPlayerStage(ep: SiteEpisode, opts?: {eventUid?: number; resume?: boolean}) {
+  activePlayerEpisode = ep.uid;
+  recordRecentEpisode(ep.uid);
+  clearActiveSpines();
+  theaterAudio.setSuspended(true);
+  // Pause directory perf panel while player iframe renders its own PixiJS/Spine perf HUD
+  dirPerfPanel?.setEnabled(false, false);
+
+  const c = copy(prefs.ui);
+  const playback = selectPlayback(ep, prefs);
+  const src = playerURL(base, ep, playback, {
+    eventUid: opts?.eventUid,
+    resume: opts?.resume,
+    playerName: readStoredPlayerName(),
+  });
+
+  theaterShell.hidden = true;
   playerHost.hidden = false;
   playerHost.replaceChildren();
-  document.body.classList.add('playing');
 
-  const bar = el('nav', 'replay-toolbar');
-  toolbarBarRef = bar;
-  const back = updateReplayToolbar(bar, e);
+  const iframe = el('iframe', 'player-frame');
+  iframe.src = src;
+  iframe.allow = 'autoplay; fullscreen';
+  playerFrame = iframe;
 
-  const titleText = episodeTitle(e, prefs.ui);
-  frame = el('iframe');
-  frame.title = titleText;
-  frame.allow = 'autoplay; fullscreen';
-  frame.setAttribute('allowfullscreen', '');
-  frame.src = playerURL(
-    base,
-    e,
-    selected,
-    {
-      ...(resumeEventUid ? {eventUid: resumeEventUid, resume: true} : {}),
-      playerName: readStoredPlayerName(),
-    },
-  );
+  const adj = adjacentEpisodes(categories, ep.uid);
+  const bar = el('div', 'replay-bar');
+  replayBar = bar;
 
-  playerHost.append(frame, bar);
-  back.focus();
-  if (fullscreen) void playerHost.requestFullscreen?.().catch(() => {});
+  const backBtn = el('button', 'replay-pill back');
+  backBtn.type = 'button';
+  backBtn.append(svgIcon('back'), el('span', undefined, c.backToTheater));
+  backBtn.addEventListener('click', () => exitPlayerStage(true));
+
+  const titleChip = el('span', 'replay-title-chip', `${sanitizeDisplayText(ep.chapterTitle)} · ${episodeTitle(ep, prefs.ui)}`);
+
+  const prevBtn = el('button', 'replay-pill', c.prevEp);
+  prevBtn.type = 'button';
+  prevBtn.disabled = !adj?.prev;
+  if (adj?.prev) {
+    const target = adj.prev;
+    prevBtn.addEventListener('click', () => launchEpisode(target));
+  }
+
+  const nextBtn = el('button', 'replay-pill', c.nextEp);
+  nextBtn.type = 'button';
+  nextBtn.disabled = !adj?.next;
+  if (adj?.next) {
+    const target = adj.next;
+    nextBtn.addEventListener('click', () => launchEpisode(target));
+  }
+
+  const fullBtn = el('button', 'replay-pill', document.fullscreenElement ? c.exitFullscreen : c.fullscreen);
+  fullBtn.type = 'button';
+  fullBtn.addEventListener('click', () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void playerHost.requestFullscreen?.().catch(() => {});
+    }
+  });
+
+  bar.append(backBtn, titleChip, prevBtn, nextBtn, fullBtn);
+  playerHost.append(iframe, bar);
+
+  const resetIdle = () => {
+    bar.classList.remove('idle');
+    clearTimeout(replayIdleTimer);
+    replayIdleTimer = window.setTimeout(() => bar.classList.add('idle'), 3200);
+  };
+  bar.addEventListener('pointerenter', resetIdle);
+  resetIdle();
 }
 
-function showDirectory() {
-  closeResumeModal();
-  frame?.remove();
-  frame = undefined;
-  fullBtnRef = undefined;
-  toolbarBarRef = undefined;
+function exitPlayerStage(pushHistory = false) {
+  const lastUid = activePlayerEpisode;
+  activePlayerEpisode = null;
+  clearTimeout(replayIdleTimer);
+  playerFrame?.remove();
+  playerFrame = null;
+  replayBar = null;
   playerHost.replaceChildren();
   playerHost.hidden = true;
-  directory.hidden = false;
-  document.body.classList.remove('playing');
+  theaterShell.hidden = false;
 
-  const exiting = document.fullscreenElement
-    ? document.exitFullscreen().catch(() => {})
-    : Promise.resolve();
+  if (document.fullscreenElement) {
+    void document.exitFullscreen().catch(() => {});
+  }
+
+  if (pushHistory) {
+    const cleanUrl = new URL(location.href);
+    cleanUrl.searchParams.delete('episode');
+    history.pushState(null, '', cleanUrl.pathname + cleanUrl.search);
+  }
 
   try {
     const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
     if (saved) prefs = new LanguageSettings(saved).value;
   } catch {
-    // Keep current prefs.
+    // ignore
   }
+  syncProgress();
+  rebuildModel();
 
-  syncProgressFromStorage();
-
-  // Sync active category & chapter to the episode just watched so the user returns right where they were!
-  if (currentEpisodeUid !== null) {
-    const lastEp = episodeByUid.get(currentEpisodeUid);
-    if (lastEp) {
-      const cat = categories.find(catItem => catItem.category === Number(lastEp.category));
-      if (cat) {
-        activeCategoryId = cat.category;
-        const ch = cat.chapters.find(chItem => chItem.episodes.some(ep => ep.uid === lastEp.uid));
-        if (ch) selectedChapterByCategory.set(cat.category, ch.id);
-        persistViewState();
+  if (lastUid !== null) {
+    const ep = episodeByUid.get(lastUid);
+    if (ep) {
+      const section = theaterSectionForCategory(ep.category);
+      const cat = categoryById.get(ep.category);
+      const ch = cat?.chapters.find(x => x.episodes.some(r => r.uid === ep.uid));
+      if (ch && ch.episodes.length > 1) {
+        currentSection = section;
+        selectedChapter = {section, category: ep.category, chapterId: ch.id};
       }
     }
-    currentEpisodeUid = null;
   }
 
-  if (modelUiLang !== prefs.ui) rebuildModel();
-  render();
-
-  const href = lastFocusHref;
-  void exiting.then(() => {
-    if (href && playerHost.hidden) {
-      [...workspace.querySelectorAll<HTMLAnchorElement>('.story-card')]
-        .find(a => a.getAttribute('href') === href)
-        ?.focus();
-    }
-  });
+  renderTheater();
+  theaterAudio.setSuspended(false);
+  // Restore directory perf panel if user enabled it
+  if (readPerfPanelEnabled()) {
+    dirPerfPanel?.setEnabled(true, false);
+  }
 }
 
-function route() {
-  closeResumeModal();
+// Listen for messages from player iframe (completion, episode change, perf toggle)
+window.addEventListener('message', ev => {
+  if (ev.origin !== location.origin || !ev.data || typeof ev.data !== 'object') return;
+  const msg = ev.data as {type?: string; episodeUid?: number; completed?: boolean; enabled?: boolean};
+  if (msg.type === 'trickcal-episode-state' && typeof msg.episodeUid === 'number' && msg.completed) {
+    markEpisodeCompleted(msg.episodeUid);
+    syncProgress();
+  } else if (msg.type === 'trickcal-episode-change' && typeof msg.episodeUid === 'number') {
+    activePlayerEpisode = msg.episodeUid;
+    const ep = episodeByUid.get(msg.episodeUid);
+    if (ep && replayBar) {
+      const chip = replayBar.querySelector('.replay-title-chip');
+      if (chip) chip.textContent = `${sanitizeDisplayText(ep.chapterTitle)} · ${episodeTitle(ep, prefs.ui)}`;
+    }
+  } else if (msg.type === 'trickcal-perf-panel' && typeof msg.enabled === 'boolean') {
+    try {
+      localStorage.setItem('trickcal-storyteller-perf-panel-v1', msg.enabled ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }
+});
+
+window.addEventListener('popstate', () => {
   const raw = new URLSearchParams(location.search).get('episode');
-  if (raw) {
-    const e = catalog?.episodes.find(item => String(item.uid) === raw);
-    if (e) {
-      openEpisode(e, false, false, () => {
-        history.replaceState({}, '', base);
-        showDirectory();
-      });
-    } else {
-      showDirectory();
-      statusLine.hidden = false;
-      statusLine.textContent = copy[prefs.ui].empty;
-    }
-  } else {
-    showDirectory();
+  const uid = raw ? Number(raw) : NaN;
+  if (Number.isFinite(uid) && episodeByUid.has(uid)) {
+    const ep = episodeByUid.get(uid)!;
+    if (activePlayerEpisode !== ep.uid) openPlayerStage(ep);
+  } else if (activePlayerEpisode !== null) {
+    exitPlayerStage(false);
   }
-}
+});
 
-window.addEventListener('popstate', route);
+document.addEventListener('fullscreenchange', () => {
+  if (!replayBar) return;
+  const c = copy(prefs.ui);
+  const pills = replayBar.querySelectorAll<HTMLButtonElement>('.replay-pill');
+  const fullBtn = pills[pills.length - 1];
+  if (fullBtn) fullBtn.textContent = document.fullscreenElement ? c.exitFullscreen : c.fullscreen;
+});
 
-async function load() {
-  try {
-    const response = await fetch(base + 'data/test-catalog.json', {cache: 'no-cache'});
-    if (!response.ok) throw Error(String(response.status));
-    const value = await response.json();
-    if (
-      value.version !== 1 ||
-      !Array.isArray(value.episodes) ||
-      !value.episodes.every(
-        (e: SiteEpisode) => Number.isSafeInteger(e.uid) && e.uid > 0 && e.languages?.length,
-      )
-    ) {
-      throw Error('Invalid catalog');
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && activeModal) {
+    closeModal();
+  }
+});
+
+// ============================================================================
+// Boot
+// ============================================================================
+async function boot() {
+  void registerGlobalCache(base);
+  renderPortraitGuard();
+  theaterStage.append(el('div', 'theater-loading', copy(prefs.ui).loading));
+
+  const [catRes, uiRes] = await Promise.all([
+    fetch(base + 'data/test-catalog.json'),
+    fetch(base + 'data/story-ui.json').catch(() => null),
+  ]);
+  if (!catRes.ok) throw new Error(`HTTP ${catRes.status}`);
+  const catalog = (await catRes.json()) as SiteCatalog;
+  if (uiRes && uiRes.ok) {
+    try {
+      storyUi = (await uiRes.json()) as StoryUiManifest;
+    } catch {
+      // Fall back to empty manifest if malformed
     }
-    catalog = {...value, episodes: storyDirectoryEpisodes(value.episodes)};
-    rebuildModel();
-    render();
-    const hasEpisodeParam = Boolean(new URLSearchParams(location.search).get('episode'));
-    if (!hasPromptedPlayerName()) {
-      if (hasEpisodeParam) {
-        showProfileModal({onboarding: true, onDone: route});
-      } else {
-        route();
-        showProfileModal({onboarding: true});
+  }
+
+  injectGameFonts();
+  if (storyUi.audio) {
+    theaterAudio.configure({
+      bgmTheater: mediaUrl(storyUi.audio.bgmTheater),
+      bgmEpisodeList: mediaUrl(storyUi.audio.bgmEpisodeList),
+      sfxEnterEpisodeList: mediaUrl(storyUi.audio.sfxEnterEpisodeList),
+      sfxDoorOpen: mediaUrl(storyUi.audio.sfxDoorOpen),
+      sfxClick: mediaUrl(storyUi.audio.sfxClick),
+    });
+  }
+  rawEpisodes = storyDirectoryEpisodes(catalog.episodes);
+  syncProgress();
+  rebuildModel();
+
+  dirPerfPanel = new PerfPanelController({
+    lang: prefs.ui,
+    canMount: () => activePlayerEpisode === null,
+    provider: () => ({
+      mode: 'directory',
+      locationLabel: currentScreenTitle(),
+    }),
+  });
+
+  renderTheater();
+
+  const initialParam = new URLSearchParams(location.search).get('episode');
+  const initialUid = initialParam ? Number(initialParam) : NaN;
+  const openInitial = () => {
+    if (Number.isFinite(initialUid) && episodeByUid.has(initialUid)) {
+      const ep = episodeByUid.get(initialUid)!;
+      if (!completedSet.has(ep.uid)) {
+        const bm = getEpisodeBookmark(ep.uid);
+        if (bm && bm.eventUid > 0) {
+          openResumeModal(ep, bm);
+          return;
+        }
       }
-    } else {
-      route();
+      openPlayerStage(ep);
     }
-  } catch (error) {
-    statusLine.hidden = false;
-    statusLine.textContent = copy[prefs.ui].fail;
-    const retryBtn = el('button', 'retry-btn', copy[prefs.ui].retry);
-    retryBtn.type = 'button';
-    retryBtn.onclick = () => {
-      retryBtn.remove();
-      void load();
-    };
-    statusLine.append(' ', retryBtn);
-    console.error(error);
+  };
+
+  if (!hasPromptedPlayerName()) {
+    openOnboardingModal(openInitial);
+  } else {
+    openInitial();
   }
 }
 
-render();
-void load();
+void boot().catch(err => {
+  theaterStage.replaceChildren(
+    el('div', 'theater-loading', `剧场载入失败：${err instanceof Error ? err.message : String(err)}`),
+  );
+});

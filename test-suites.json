@@ -63,7 +63,8 @@
   "tests/native-blending.test.ts",
   "tests/audio-recovery.test.ts",
   "tests/bookmarks.test.ts",
-  "tests/player-profile.test.ts"
+  "tests/player-profile.test.ts",
+  "tests/perf-monitor.test.ts"
  ],
  "assets": [
   "tests/auto-advance.test.ts",

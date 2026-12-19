@@ -304,3 +304,68 @@ export function adjacentEpisodes(
   }
   return null;
 }
+
+export type HeroPersonality = 'Naive' | 'Cool' | 'Mad' | 'Jolly' | 'Gloomy' | 'Resonance';
+
+export interface StoryUiChapterMeta {
+  seasonUid: number;
+  chapterOrder: number;
+  isBonus: boolean;
+  coverUrl: string | null;
+  heroUid: number | null;
+  personality: HeroPersonality | null;
+  heroColor: string | null;
+  portraitUrl: string | null;
+  replayTabUid: number;
+}
+
+export interface StoryUiHeroMeta {
+  uid: number;
+  code: string;
+  personality: HeroPersonality;
+  color: string;
+  portraitUrl: string | null;
+}
+
+export interface StoryUiSpineRef {
+  skeletonUrl: string;
+  atlasUrl: string;
+  textureUrl?: string;
+}
+
+export interface ReceptionistInteraction {
+  key: string;
+  anim: string;
+  voiceKor?: string | null;
+  voiceJpn?: string | null;
+  texts: Partial<Record<TextLanguage, string>>;
+}
+
+export interface StoryUiManifest {
+  version: number;
+  sprites: Record<string, string>;
+  fonts: Record<string, string>;
+  spines?: Record<string, StoryUiSpineRef>;
+  audio?: Record<string, string>;
+  receptionist?: {
+    name: Partial<Record<TextLanguage, string>>;
+    interactions: ReceptionistInteraction[];
+  };
+  seasons: Record<string, {uid: number; coverUrl: string | null}>;
+  chapters: Record<string, StoryUiChapterMeta>;
+  heroes: Record<string, StoryUiHeroMeta>;
+}
+
+export type TheaterSection = 'lobby' | 'main' | 'heroes' | 'rerun' | 'frontier' | 'replay';
+
+export const HERO_SECTION_CATEGORIES: readonly number[] = [104, 114, 111];
+export const FRONTIER_SECTION_CATEGORIES: readonly number[] = [112, 109, 117];
+export const REPLAY_SECTION_CATEGORIES: readonly number[] = [108, 113, 116, 110, 106];
+
+export function theaterSectionForCategory(category: number): Exclude<TheaterSection, 'lobby'> {
+  if (category === 101) return 'main';
+  if (category === 107) return 'rerun';
+  if (HERO_SECTION_CATEGORIES.includes(category)) return 'heroes';
+  if (FRONTIER_SECTION_CATEGORIES.includes(category)) return 'frontier';
+  return 'replay';
+}

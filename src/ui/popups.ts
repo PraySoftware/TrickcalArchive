@@ -27,6 +27,8 @@ import {withLanguageSettings,LANGUAGE_ROOT} from './language-layout.ts';
 import {languageCopy,textLanguages,voiceLanguages,type LanguagePreferences} from '../engine/languages.ts';
 import {withCostumeSettings,COSTUME_ROOT} from './costume-layout.ts';
 import {costumeCopy,type CostumeCatalog} from '../engine/costumes.ts';
+import {withPerfSettings,PERF_OPTION_ROOT} from './perf-layout.ts';
+import {perfCopy} from '../engine/perf-monitor.ts';
 export interface CostumePopupModel {catalogs:CostumeCatalog[];selected:Record<string,number>;status?:'loading'|'ready'|'error';file?:string}
 export interface PopupData {
   ui: Record<string, UISprite>;
@@ -49,7 +51,8 @@ export type PopupAction =
   | "volume"
   | "language"
   | "costume"
-  | "costumeReload";
+  | "costumeReload"
+  | "perfPanel";
 export interface PopupModel {
   texts?: Record<string, string>;
   history?: HistoryRow[];
@@ -72,6 +75,7 @@ export interface PopupModel {
   languages?:LanguagePreferences;
   availableLanguages?:{story:string;voice:string}[];
   costumes?:CostumePopupModel;
+  perfPanelEnabled?:boolean;
   [key: string]: unknown;
 }
 export interface PopupOptions {
@@ -148,7 +152,7 @@ export class StoryPopupLayer extends Container {
   }[] = [];
   constructor(options: PopupOptions) {
     super();
-    this.options = {...options,data:{...options.data,layouts:{...options.data.layouts,popupdialoguesetting:withCostumeSettings(withLanguageSettings(options.data.layouts.popupdialoguesetting),options.data.layouts.heroskinslot)}}};
+    this.options = {...options,data:{...options.data,layouts:{...options.data.layouts,popupdialoguesetting:withPerfSettings(withCostumeSettings(withLanguageSettings(options.data.layouts.popupdialoguesetting),options.data.layouts.heroskinslot))}}};
     this.buttonBindings = new ButtonBindings(cue => this.options.onSound?.(cue));
     this.eventMode = "static";
     this.visible = false;
@@ -750,6 +754,23 @@ export class StoryPopupLayer extends Container {
       this.model.automaticChoice=value;updateMode();this.emitAction('mode',value);
     });
     updateMode();
+    if(layout.nodes.some(n=>n.path===PERF_OPTION_ROOT)){
+      const pc=perfCopy(this.model.languages?.ui??'zh-CN');
+      view.setText(PERF_OPTION_ROOT+'/Header/Text',pc.sectionTitle);
+      view.setText(PERF_OPTION_ROOT+'/Name/Text',pc.rowName);
+      view.setText(PERF_OPTION_ROOT+'/ModeBtn0/Text',pc.off);
+      view.setText(PERF_OPTION_ROOT+'/ModeBtn1/Text',pc.on);
+      const updatePerf=()=>{
+        view.batchUpdate(()=>{
+          for(let i=0;i<2;i++)view.setActive(PERF_OPTION_ROOT+'/ModeBtn'+i+'/Select',Boolean(this.model.perfPanelEnabled)===(i===1));
+        });
+      };
+      for(let i=0;i<2;i++)this.bind(view,PERF_OPTION_ROOT+'/ModeBtn'+i,()=>{
+        const value=i===1;if(Boolean(this.model.perfPanelEnabled)===value)return;
+        this.model.perfPanelEnabled=value;updatePerf();this.emitAction('perfPanel',value);
+      });
+      updatePerf();
+    }
   }
   private bindSlider(
     view: PrefabView,
