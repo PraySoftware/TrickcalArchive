@@ -12,12 +12,15 @@ def build(dist,pack,out):
  audit=json.loads((pack/'audit/verification.json').read_text(encoding='utf-8'))
  if not catalog.get('episodes') or len(catalog['episodes'])!=audit.get('accepted') or catalog.get('status')=='checking':raise ValueError('Catalog does not match admitted episodes')
  files=[]
+ has_split_locales=(pack/'data/locales/ui').is_dir() and (pack/'data/locales/chapters').is_dir()
+ monolithic_locales={'zh-CN.json','zh-TW.json','en.json','ja.json'}
  for source,prefix in [(dist,Path('trickcal')),(pack/'data',Path('trickcal/data'))]:
   for f in source.rglob('*'):
    if f.is_symlink():raise ValueError('Symlink is not a publishable file')
    if not f.is_file():continue
    rel=f.relative_to(source)
    if source==dist and rel.parts[0] in ('data','media','audit'):raise ValueError('dist contains unexpected private resources')
+   if source!=dist and has_split_locales and len(rel.parts)==2 and rel.parts[0]=='locales' and rel.parts[1] in monolithic_locales:continue
    if f.stat().st_size>25*1024*1024:raise ValueError('Asset exceeds Pages file size limit')
    files.append((f,prefix/rel))
  if len(files)+4>20000:raise ValueError('Pages Free file count exceeded')

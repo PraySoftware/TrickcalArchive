@@ -60,3 +60,14 @@ test('warm resource preparation never downloads or labels cached files as active
  await p.run(['/a.json','/a.png'],async url=>{downloaded.push(url);},s=>states.push(s));
  assert.deepEqual(downloaded,[]);assert.ok(states.every(s=>s.current.length===0));assert.equal(states.at(-1).progress,1);
 });
+test('resource preparation downloads files concurrently up to configured worker pool limit',async()=>{
+ let inFlight=0,peak=0;
+ const p=new ResourcePreparation(async()=>({}),()=>false,12);
+ const urls=Array.from({length:20},(_,i)=>`/img${i}.png`);
+ await p.run(urls,async()=>{
+  inFlight++;if(inFlight>peak)peak=inFlight;
+  await new Promise(r=>setTimeout(r,15));
+  inFlight--;
+ },()=>{});
+ assert.equal(peak,12);
+});

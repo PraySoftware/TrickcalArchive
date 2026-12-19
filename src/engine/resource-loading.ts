@@ -65,7 +65,8 @@ const check=(signal?:AbortSignal)=>{if(signal?.aborted)throw new DOMException('P
 export class ResourcePreparation {
  private read:(url:string)=>Promise<unknown>;
  private cached:(url:string)=>boolean;
- constructor(read:(url:string)=>Promise<unknown>,cached:(url:string)=>boolean=()=>false){this.read=read;this.cached=cached;}
+ private concurrency:number;
+ constructor(read:(url:string)=>Promise<unknown>,cached:(url:string)=>boolean=()=>false,concurrency=16){this.read=read;this.cached=cached;this.concurrency=Math.max(1,concurrency);}
  async run(urls:string[],load:(url:string)=>Promise<void>,update:(state:ResourceProgress)=>void,signal?:AbortSignal):Promise<string[]>{
   const files=new Set(urls),read=new Set<string>(),active=new Set<string>();let completed=0,failed=false;
   const report=(phase:ResourceProgress['phase'])=>{check(signal);if(!failed)update({phase,completed,total:files.size,current:[...active],progress:phase==='inventory'?0:files.size?.1+.9*completed/files.size:1});};
@@ -74,12 +75,38 @@ export class ResourcePreparation {
    try{await fn();check(signal);}catch(error){failed=true;if(signal?.aborted)check(signal);throw new ResourceLoadError(url,error);}finally{active.delete(url);}
   };
   report('inventory');
-  while(true){
-   const batch=[...files].filter(url=>!read.has(url)&&/\.(?:json|atlas)(?:\?|$)/i.test(url)).slice(0,6);if(!batch.length)break;
-   await Promise.all(batch.map(url=>task(url,async()=>{const data=await this.read(url);read.add(url);const children=/\.atlas(?:\?|$)/i.test(url)?atlasPages(url,String(data)):resourceURLs(data);for(const child of children)files.add(child);},'inventory',!this.cached(url))));
+  const invQueue:string[]=[];
+  const enqueueInventory=(url:string)=>{
+   if(!read.has(url)&&/\.(?:json|atlas)(?:\?|$)/i.test(url)){read.add(url);invQueue.push(url);}
+  };
+  for(const url of files)enqueueInventory(url);
+  if(invQueue.length){
+   let invRunning=0;
+   await new Promise<void>((resolve,reject)=>{
+    const pump=()=>{
+     if(failed)return;
+     while(invRunning<this.concurrency&&invQueue.length>0&&!failed){
+      const url=invQueue.shift()!;
+      invRunning++;
+      void task(url,async()=>{
+       const data=await this.read(url);
+       const children=/\.atlas(?:\?|$)/i.test(url)?atlasPages(url,String(data)):resourceURLs(data);
+       for(const child of children){files.add(child);enqueueInventory(child);}
+      },'inventory',!this.cached(url)).then(()=>{
+       invRunning--;
+       if(!failed){if(invQueue.length>0)pump();else if(invRunning===0)resolve();}
+      },err=>{
+       invRunning--;
+       reject(err);
+      });
+     }
+     if(invRunning===0&&invQueue.length===0&&!failed)resolve();
+    };
+    pump();
+   });
   }
   const queue=[...files];let cursor=0;report('resources');
-  await Promise.all(Array.from({length:Math.min(6,queue.length)},async()=>{
+  await Promise.all(Array.from({length:Math.min(this.concurrency,queue.length)},async()=>{
    while(cursor<queue.length&&!failed){const url=queue[cursor++];if(!this.cached(url))await task(url,()=>load(url),'resources');completed++;report('resources');}
   }));
   if(!queue.length)report('resources');return queue;

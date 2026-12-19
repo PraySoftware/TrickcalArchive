@@ -224,19 +224,26 @@ export class StoryScene {
     }
   }
   async load(){
-    await this.body.ready;
-    if(this.options.layout.nodes.some(n=>n.path===BG_PATTERN_ROOT)){
-      this.backgroundPattern=await PrefabView.create(this.options.layout,this.options.manifest,BG_PATTERN_ROOT,3200,2048);
-      if(this.dead){this.backgroundPattern.destroy({children:true});this.backgroundPattern=undefined;return;}
-      this.backgroundPatternHost.addChild(this.backgroundPattern);
-    }
-    this.mindBackground=await PrefabView.create(this.options.layout,this.options.manifest,ROOT+'/Mind/Mind',this.width,this.height);
-    this.mindBackground.visible=false;this.root.addChild(this.mindBackground);
     const paths=['FixText/NormalText','FixText/AnimeText','FixText/NarrationText','FixText/ClearText','FixText/FullScreenText','FixText/ScrollText','FixText/InfoText','FixText/NormalTextNews','FixText/NarrationTextNews','MangaText/MangaNormalText','MangaText/MangaNarrationText','TitleText/TitleText'];
-    const loaded=await Promise.all(paths.map(async path=>[path,await PrefabView.create(['TitleText/TitleText','FixText/InfoText'].includes(path)?{...this.options.layout,runtimeLayout:true}:this.options.layout,this.storyManifest(),ROOT+'/'+path,this.width,this.height)] as const));
-    if(this.dead){loaded.forEach(([,v])=>v.destroy({children:true}));return;}
+    const storyMan=this.storyManifest();
+    const hasBgPattern=this.options.layout.nodes.some(n=>n.path===BG_PATTERN_ROOT);
+    const [,bgPattern,mindBg,loaded]=await Promise.all([
+      this.body.ready,
+      hasBgPattern?PrefabView.create(this.options.layout,this.options.manifest,BG_PATTERN_ROOT,3200,2048):Promise.resolve(undefined),
+      PrefabView.create(this.options.layout,this.options.manifest,ROOT+'/Mind/Mind',this.width,this.height),
+      Promise.all(paths.map(async path=>[path,await PrefabView.create(['TitleText/TitleText','FixText/InfoText'].includes(path)?{...this.options.layout,runtimeLayout:true}:this.options.layout,storyMan,ROOT+'/'+path,this.width,this.height)] as const)),
+      this.controls.load(),
+      this.mindControls.load(),
+    ]);
+    if(this.dead){
+      bgPattern?.destroy({children:true});
+      mindBg.destroy({children:true});
+      loaded.forEach(([,v])=>v.destroy({children:true}));
+      return;
+    }
+    if(bgPattern){this.backgroundPattern=bgPattern;this.backgroundPatternHost.addChild(bgPattern);}
+    this.mindBackground=mindBg;this.mindBackground.visible=false;
     for(const [path,view] of loaded){this.views.set(path,view);view.visible=false;this.program.addChild(view);}
-    await Promise.all([this.controls.load(),this.mindControls.load()]);
     // Source WindowDialogue siblings: Manga/Fix/Title text < Mind < Transition < UI.
     this.program.addChild(this.effects,this.particlePlanes[0]);
     this.root.addChild(this.mindBackground,this.mindEffects,this.movieView,this.transitions,this.controls,this.mindControls);this.resize();
