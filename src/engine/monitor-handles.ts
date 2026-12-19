@@ -38,7 +38,7 @@ export function monitorHandles(app:Application,scene:StoryScene,player:StoryPlay
       box=new Rectangle(x1,y1,x2-x1,y2-y1);
     }else{
       const type=values.CameraType;
-      movable=[1,2,3,4,5,6,7,8,9,14,16,17,18,21].includes(type);
+      movable=[1,2,3,4,5,6,7,8,9,10,14,16,17,18,21].includes(type);
       scalable=[19,21].includes(type);rotatable=type===15;
       if(!movable&&!scalable&&!rotatable){overlay.clear();geometry='';grips=[];return;}
       box=new Rectangle(w*.10,h*.12,w*.8,h*.76);

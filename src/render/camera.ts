@@ -4,8 +4,8 @@ export type {CameraState} from './model.ts';
 
 const identity = ():CameraState => ({x:0,y:0,scaleX:1,scaleY:1,rotation:0});
 const keys = ['x','y','scaleX','scaleY','rotation'] as const;
-const supported = new Set([1,2,3,4,5,6,7,8,9,12,14,15,16,17,18,19,20,21]);
-const defaults:Record<number,number> = {8:1.5,9:2,12:.5,19:2,20:.4};
+const supported = new Set([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]);
+const defaults:Record<number,number> = {8:1.5,9:2,10:3,11:.8,12:.5,13:1,19:2,20:.4};
 const epsilon = 9.999999439624929e-11;
 
 interface Cue {
@@ -83,7 +83,7 @@ export class CameraTimeline {
       const loopValue = loopValues[slot];
       const loop = loopValue === true || loopValue === 1;
       const loopType = this.number(event,'CameraLoopType',slot);
-      const duration = type===12 || type===20
+      const duration = type===11 || type===12 || type===13 || type===20
         ? time>0 ? time : defaults[type]
         : time<0 ? 0 : time>0 ? time : defaults[type] ?? 1;
       let target = this.target(planned,type,x,y,value);
@@ -182,7 +182,13 @@ export class CameraTimeline {
       if (!cue.active || !cue.from) continue;
       const previous={...this.current};
       const progress = Math.min(1,Math.max(0,(time-cue.delay)/cue.duration));
-      if (cue.type===12) {
+      if (cue.type===11) {
+        // Spin uses DOLocalRotate(z=360, FastBeyond360) with linear easing.
+        // Store identity at the end so a second spin starts a fresh turn.
+        this.current.rotation = progress===1 ? 0 : mix(shortestAngle(cue.from.rotation),2*Math.PI,progress);
+      } else if (cue.type===13) {
+        this.current.x = cue.from.x + horizontalShake(cue.x,progress);
+      } else if (cue.type===12) {
         const offset = sampleShake(cue.shake!,progress);
         this.current.x = cue.from.x + offset[0];
         this.current.y = cue.from.y + offset[1];
@@ -217,7 +223,9 @@ export class CameraTimeline {
   }
 
   private target(previous:CameraState,type:number,x:number,y:number,value:number):CameraState {
-    if (type===12 || type===20) return {...previous};
+    if (type===10) type=6; // ZoomInHigh with a longer default time.
+    if (type===11) return {...previous,rotation:0};
+    if (type===12 || type===13 || type===20) return {...previous};
     if (type===15) return {...previous,rotation:previous.rotation+x*Math.PI/18};
     if (type>=5 && type<=9 || type===21) {
       const scale = type===21 ? value>0 ? value : 1.5 : [1.5,2,2.25,2.75,3][type-5];
@@ -297,6 +305,17 @@ function shakePoints(seed:number,x:number,y:number):readonly (readonly [number,n
   }
   points.push([0,0]);
   return points;
+}
+
+// ShakeLR is a relative sequence of 20 equal legs. The middle tween
+// runs 18 times in Yoyo mode, including reversal of its OutQuad easing.
+function horizontalShake(x:number,t:number):number {
+  const half=10*(x||1), phase=t*20;
+  const ease=(u:number)=>1-(1-u)**2;
+  if (phase<1) return -half*ease(phase);
+  if (phase>=19) return -half*(1-ease(phase-19));
+  const leg=Math.floor(phase), u=phase-leg;
+  return half*(2*ease(leg%2 ? u : 1-u)-1);
 }
 
 function sampleShake(points:readonly (readonly [number,number])[],t:number):readonly [number,number] {

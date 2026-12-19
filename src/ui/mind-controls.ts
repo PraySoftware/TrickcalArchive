@@ -87,7 +87,10 @@ export class MindControls extends Container {
       this.refresh();
     }
   }
-  setState(state:MindControlsState){this.state={...state};this.refresh();}
+  setState(state:MindControlsState){
+    if(this.state.canEnter===state.canEnter&&this.state.isMind===state.isMind&&Boolean(this.state.hidden)===Boolean(state.hidden)&&Boolean(this.state.suppressed)===Boolean(state.suppressed)&&Boolean(this.state.manga)===Boolean(state.manga))return;
+    this.state={...state};this.refresh();
+  }
   relocalize(){for(const view of this.views.values())view.relocalize();}
   private refresh(){
     const shown=mindControlVisibility(this.state);

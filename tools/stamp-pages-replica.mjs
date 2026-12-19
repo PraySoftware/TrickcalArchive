@@ -7,7 +7,7 @@ import {parseArgs} from 'node:util';
 const {values}=parseArgs({options:{manifest:{type:'string'},pack:{type:'string'},shards:{type:'string',default:'1'}}});
 if(!values.manifest||!values.pack)throw Error('Required --manifest and --pack');
 const shards=Number(values.shards);
-if(!Number.isInteger(shards)||shards<1||shards>3)throw Error('Unsupported --shards count');
+if(!Number.isInteger(shards)||shards<1||shards>4)throw Error('Unsupported --shards count');
 const manifest=JSON.parse(fs.readFileSync(values.manifest,'utf8')),root=path.resolve(values.pack);
 const counts=new Map();
 for(const [url,entry] of Object.entries(manifest.files)){

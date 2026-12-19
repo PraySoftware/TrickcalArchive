@@ -53,6 +53,10 @@ export class StoryControls extends Container {
     hidden: false,
     progress: 0,
   };
+  private lastMaskWidth = -1;
+  private activeAutoSprite?: string;
+  private defaultAutoSprite?: string;
+  private autoTintTargets: { active: { path: string; color: { r: number; g: number; b: number; a?: number } }[]; default: { path: string; color: { r: number; g: number; b: number; a?: number } }[] } = { active: [], default: [] };
   private progressMask = new Graphics();
   constructor(private options: ControlsOptions) {
     super();
@@ -133,9 +137,51 @@ export class StoryControls extends Container {
       fill.addChild(this.progressMask);
       fill.mask = this.progressMask;
     }
+    const autoBase = ROOT + "/AutoButton/Base";
+    this.activeAutoSprite = this.options.layout.images.find(
+      (i) => i.path === autoBase,
+    )?.spriteKey;
+    this.defaultAutoSprite = this.options.layout.images.find(
+      (i) => i.path === MENU + "/MenuBtn/Base",
+    )?.spriteKey;
+    const handler = this.options.layout.components?.find(
+      (c) =>
+        c.path === ROOT + "/AutoButton" &&
+        c.className === "UIElementStateHandler",
+    );
+    for (const mode of ["Active", "Default"] as const) {
+      const elementState = handler?.data.States?.find(
+        (s: { Name: string }) => s.Name === mode,
+      );
+      const list = mode === "Active" ? this.autoTintTargets.active : this.autoTintTargets.default;
+      for (const module of elementState?.TextTintModules ?? []) {
+        const target = String(module.Target.m_PathID),
+          node = this.options.layout.nodes.find((n) =>
+            n.components?.includes(target),
+          );
+        if (node) list.push({ path: node.path, color: module.Color });
+      }
+    }
+    this.updateHitAreas();
     this.refresh();
     view.applySourceStrings();
     this.relocalize();
+  }
+  private updateHitAreas() {
+    const v = this.view;
+    if (!v) return;
+    for (const path of Object.keys(BUTTONS)) {
+      const full = ROOT + "/" + path,
+        node = v.getNode(full),
+        rect = v.getRect(full);
+      if (node && rect)
+        node.hitArea = new Rectangle(
+          0,
+          0,
+          Math.max(0, rect.width),
+          Math.max(0, rect.height),
+        );
+    }
   }
   relocalize(){
     this.view?.relocalize();
@@ -145,16 +191,29 @@ export class StoryControls extends Container {
     this.options.width = width;
     this.options.height = height;
     this.view?.resize(width, height);
+    this.lastMaskWidth = -1;
+    this.updateHitAreas();
     this.refresh();
   }
   setState(state: ControlsState) {
-    this.state = {
-      ...state,
-      progress: Number.isFinite(state.progress)
-        ? Math.max(0, Math.min(1, state.progress))
-        : 0,
-    };
-    if (state.hidden) this.open = false;
+    const progress = Number.isFinite(state.progress)
+      ? Math.max(0, Math.min(1, state.progress))
+      : 0;
+    const nextOpen = state.hidden ? false : this.open;
+    if (
+      this.state.auto === state.auto &&
+      this.state.hasPrevious === state.hasPrevious &&
+      this.state.interaction === state.interaction &&
+      this.state.aside === state.aside &&
+      this.state.hidden === state.hidden &&
+      Boolean(this.state.suppressed) === Boolean(state.suppressed) &&
+      Math.abs(this.state.progress - progress) < 1e-4 &&
+      this.open === nextOpen
+    ) {
+      return;
+    }
+    this.state = { ...state, progress };
+    this.open = nextOpen;
     this.refresh();
   }
   setMenuOpen(open: boolean) {
@@ -179,18 +238,6 @@ export class StoryControls extends Container {
     const v = this.view;
     if (!v) return;
     this.visible = !this.state.hidden&&!this.state.suppressed;
-    for (const path of Object.keys(BUTTONS)) {
-      const full = ROOT + "/" + path,
-        node = v.getNode(full),
-        rect = v.getRect(full);
-      if (node && rect)
-        node.hitArea = new Rectangle(
-          0,
-          0,
-          Math.max(0, rect.width),
-          Math.max(0, rect.height),
-        );
-    }
     for (const name of [
       "AutoNextButton",
       "MindButton",
@@ -213,30 +260,10 @@ export class StoryControls extends Container {
           child.visible = this.open;
     const auto = v.getNode(ROOT + "/AutoButton");
     const autoBase = ROOT + "/AutoButton/Base";
-    const activeSprite = this.options.layout.images.find(
-      (i) => i.path === autoBase,
-    )?.spriteKey;
-    const defaultSprite = this.options.layout.images.find(
-      (i) => i.path === MENU + "/MenuBtn/Base",
-    )?.spriteKey;
-    const wantedSprite = this.state.auto ? activeSprite : defaultSprite;
+    const wantedSprite = this.state.auto ? this.activeAutoSprite : this.defaultAutoSprite;
     if (wantedSprite) void v.setSprite(autoBase, wantedSprite);
-    const handler = this.options.layout.components?.find(
-      (c) =>
-        c.path === ROOT + "/AutoButton" &&
-        c.className === "UIElementStateHandler",
-    );
-    const elementState = handler?.data.States?.find(
-      (s: { Name: string }) =>
-        s.Name === (this.state.auto ? "Active" : "Default"),
-    );
-    for (const module of elementState?.TextTintModules ?? []) {
-      const target = String(module.Target.m_PathID),
-        node = this.options.layout.nodes.find((n) =>
-          n.components?.includes(target),
-        );
-      if (node) v.setTextColor(node.path, module.Color);
-    }
+    const tints = this.state.auto ? this.autoTintTargets.active : this.autoTintTargets.default;
+    for (const item of tints) v.setTextColor(item.path, item.color);
     if (auto)
       auto.accessibleTitle = this.state.auto ? "停止自动播放" : "自动播放";
     for (const [name, on] of [
@@ -254,11 +281,15 @@ export class StoryControls extends Container {
         name === "SkinBtn" ? "Dialogue_Icon_Skin" : "Dialogue_Icon_Interaction";
       void v.setSprite(path + "/Base/Icon", on ? icon : icon + "2");
     }
-    this.progressMask
-      .clear()
-      .beginFill(0xffffff)
-      .drawRect(0, 0, this.options.width * this.state.progress, 10)
-      .endFill();
+    const maskWidth = this.options.width * this.state.progress;
+    if (Math.abs(maskWidth - this.lastMaskWidth) > 0.25) {
+      this.lastMaskWidth = maskWidth;
+      this.progressMask
+        .clear()
+        .beginFill(0xffffff)
+        .drawRect(0, 0, maskWidth, 10)
+        .endFill();
+    }
   }
   override destroy(options?: boolean | IDestroyOptions) {
     this.dead = true;

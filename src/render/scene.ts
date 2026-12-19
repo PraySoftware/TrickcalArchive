@@ -16,6 +16,7 @@ import {MoveTimeline,type MoveRow,type MoveTarget} from './moves.ts';
 import {EffectLayer,type EmoticonRow,type EffectRow} from './effects.ts';
 import {FilterLayer,parseFilterColor,DialogueBloomFilter,bloomSettings,type BloomSettings} from './filters.ts';
 import {Spine} from '@esotericsoftware/spine-pixi';
+import {useAtlasDimensions} from '../actors/atlas-size.ts';
 import {bubbleOffset} from './bubble-motion.ts';
 import {InteractionAudio,type InteractionData} from '../engine/interactions.ts';
 import {InteractionEffects} from './interaction-effects.ts';
@@ -40,9 +41,21 @@ import {frameMoves,monitorActorTime} from '../engine/monitor-actor.ts';
 import {assetURL} from '../engine/asset-mount.ts';
 
 const ROOT='WindowDialogue';
+const BG_PATTERN_ROOT=ROOT+'/Background/Background1/RectParent/BackgroundPattern';
+const BG_PATTERN_NAMES:Record<number,string>={4:'PatternTypeA',5:'PatternTypeB',6:'PatternTypeC',7:'PatternTypeD',8:'PatternTypeE'};
+function parseBgColor(raw:string,bgType=0):{color:number;alpha:number}|undefined{
+  const trimmed=raw.trim();
+  const parsed=parseFilterColor(trimmed);
+  if(parsed)return parsed;
+  const lower=trimmed.toLowerCase();
+  if(lower==='white')return {color:0xffffff,alpha:1};
+  if(lower==='black')return {color:0x000000,alpha:1};
+  if(bgType>=3&&/^[a-f\d]{6}(?:[a-f\d]{2})?$/i.test(trimmed))return parseFilterColor('#'+trimmed);
+  return undefined;
+}
 const identity=():CameraState=>({x:0,y:0,scaleX:1,scaleY:1,rotation:0});
 const bubblePositions:Record<number,[number,number]>={1:[-550,200],2:[-550,-200],3:[-180,200],4:[-180,-200],5:[-200,200],6:[-200,-200],7:[200,200],8:[200,-200],9:[550,200],10:[550,-200],11:[-650,450],12:[-650,-450],13:[650,450],14:[650,-450],15:[-750,450],16:[-750,-450],17:[750,450],18:[750,-450]};
-export interface SceneOptions {app:Application;manifest:GameManifest;layout:UILayout;player:StoryPlayer;onAction:(name:string,value?:unknown)=>void;playerName:string;episodeOrder:number;onUISound:(cue:{key:string})=>void;moveTable:Record<string,MoveRow[]>;tmpFonts:TmpFontFile;emoticonTable:Record<string,EmoticonRow>;effectTable:Record<string,EffectRow>;transitionData:TransitionData;interactionData:InteractionData;titleAnimation:PrefabAnimationData;clearTextAnimation:PrefabAnimationData;infoAnimation:PrefabAnimationData;mindRevertAnimation?:MindRevertAnimation;mindEffects:MindEffectsDefinition;affinityLevel?:number;reactionLevel?:number;costumes?:CostumeSettings;specialEventPorts?:SpecialEventPorts}
+export interface SceneOptions {app:Application;manifest:GameManifest;layout:UILayout;player:StoryPlayer;onAction:(name:string,value?:unknown)=>void;playerName:string;episodeOrder:number;onUISound:(cue:{key:string})=>void;moveTable:Record<string,MoveRow[]>;bubbleTable?:Record<string,[number,number]>;tmpFonts:TmpFontFile;emoticonTable:Record<string,EmoticonRow>;effectTable:Record<string,EffectRow>;transitionData:TransitionData;interactionData:InteractionData;titleAnimation:PrefabAnimationData;clearTextAnimation:PrefabAnimationData;infoAnimation:PrefabAnimationData;mindRevertAnimation?:MindRevertAnimation;mindEffects:MindEffectsDefinition;affinityLevel?:number;reactionLevel?:number;costumes?:CostumeSettings;specialEventPorts?:SpecialEventPorts}
 
 /** One source-coordinate stage; only the outer container follows browser size. */
 export class StoryScene {
@@ -73,7 +86,13 @@ export class StoryScene {
   readonly interactionEffects:InteractionEffects;
   readonly interactions:unknown[]=[];
   readonly diagnostics:string[]=[];
+  private backgroundLayer=new Container();
   private background=new Sprite(Texture.WHITE);
+  private backgroundPatternHost=new Container();
+  private backgroundPattern?:PrefabView;
+  private backgroundPatternType=0;
+  private backgroundPatternTime=0;
+  private backgroundPatternBase=new Map<string,{x:number;y:number}>();
   private cg=new Sprite(Texture.EMPTY);
   private cgBackground=new Sprite(Texture.WHITE);
   private backgroundCG=new Container();
@@ -165,13 +184,15 @@ export class StoryScene {
       allocatorAssets:mindSource&&youngchun?{'Spine/Standing/Youngchun/Youngchun_Standing':{...mindSource,id:'mind-source-youngchun',skeletonUrl:youngchun.skeletonUrl,atlasUrl:youngchun.atlasUrl}}:{}});
     this.mindEffects=new MindEffects({data:options.mindEffects,width:this.width,height:this.height});
     this.background.anchor.set(.5);this.cg.anchor.set(.5);
+    this.backgroundPatternHost.scale.set(1.2);this.backgroundPatternHost.position.set(-1920,-1228.8);this.backgroundPatternHost.visible=false;this.backgroundPatternHost.eventMode='none';
+    this.backgroundLayer.addChild(this.background,this.backgroundPatternHost);
     this.cgBackground.anchor.set(.5);this.cgBackground.tint=0;this.cgBackground.width=this.cgBackground.height=99999;this.cgBackground.visible=false;
     // The source CG/Background Image has raycastTarget=1. It occludes covered
     // actor gestures while its ordinary tap still bubbles to the story window.
     this.cgBackground.eventMode='static';
     this.foregroundCG.addChild(this.cgBackground,this.cg);
     const sourceOrder=sourceLayerOrder(options.layout);
-    const worldLayers:[string,Container][]=[['Background',this.background],['BackgroundCG',this.backgroundCG],['Effect3',this.particlePlanes[2]],['Hero',this.actors],['CG',this.foregroundCG]];
+    const worldLayers:[string,Container][]=[['Background',this.backgroundLayer],['BackgroundCG',this.backgroundCG],['Effect3',this.particlePlanes[2]],['Hero',this.actors],['CG',this.foregroundCG]];
     if(worldLayers.some(([name])=>!sourceOrder.includes(name)))throw Error('Source dialogue layer order is incomplete');
     worldLayers.sort((a,b)=>sourceOrder.indexOf(a[0])-sourceOrder.indexOf(b[0]));
     this.world.addChild(...worldLayers.map(([,view])=>view));
@@ -204,6 +225,11 @@ export class StoryScene {
   }
   async load(){
     await this.body.ready;
+    if(this.options.layout.nodes.some(n=>n.path===BG_PATTERN_ROOT)){
+      this.backgroundPattern=await PrefabView.create(this.options.layout,this.options.manifest,BG_PATTERN_ROOT,3200,2048);
+      if(this.dead){this.backgroundPattern.destroy({children:true});this.backgroundPattern=undefined;return;}
+      this.backgroundPatternHost.addChild(this.backgroundPattern);
+    }
     this.mindBackground=await PrefabView.create(this.options.layout,this.options.manifest,ROOT+'/Mind/Mind',this.width,this.height);
     this.mindBackground.visible=false;this.root.addChild(this.mindBackground);
     const paths=['FixText/NormalText','FixText/AnimeText','FixText/NarrationText','FixText/ClearText','FixText/FullScreenText','FixText/ScrollText','FixText/InfoText','FixText/NormalTextNews','FixText/NarrationTextNews','MangaText/MangaNormalText','MangaText/MangaNarrationText','TitleText/TitleText'];
@@ -321,14 +347,66 @@ export class StoryScene {
       if(!this.transitions.isRunning())current.finish();
     });
   }
-  private async image(sprite:Sprite,key:string,version:number){
+  private async image(sprite:Sprite,key:string,version:number,bgType=0){
     if(!key){sprite.visible=false;return;}
-    const solid=parseFilterColor(key);
+    const solid=parseBgColor(key,bgType)||(!this.options.manifest.images[key]?parseBgColor(key,3):undefined);
     if(solid){sprite.texture=Texture.WHITE;sprite.tint=solid.color;sprite.alpha=solid.alpha;sprite.visible=true;this.fitImage(sprite);return;}
     const url=this.options.manifest.images[key];
     if(!url){this.diagnostics.push(`缺少图像 ${key}`);sprite.visible=false;return;}
     try{const texture=await Assets.load<Texture>(url);if(version!==this.version||this.dead)return;sprite.texture=texture;sprite.tint=0xffffff;sprite.alpha=1;sprite.visible=true;this.fitImage(sprite);}
     catch(e){this.diagnostics.push(`图像载入失败 ${key}: ${e}`);}
+  }
+  private async updateBackground(event:DialogueEvent,version:number){
+    const bg=strings(event.BG)[0];
+    if(!bg)return;
+    const bgType=nums(event.BGType)[0]??0;
+    this.backgroundKey=bg;
+    if(bgType>=4&&bgType<=8&&this.backgroundPattern){
+      const solid=parseBgColor(bg,bgType)??{color:0xffffff,alpha:1};
+      const r=((solid.color>>16)&255)/255,g=((solid.color>>8)&255)/255,b=(solid.color&255)/255;
+      this.backgroundPattern.setGraphicColor(BG_PATTERN_ROOT+'/BasicBg',{r,g,b,a:solid.alpha});
+      for(const [type,name] of Object.entries(BG_PATTERN_NAMES)){
+        this.backgroundPattern.setActive(BG_PATTERN_ROOT+'/'+name,Number(type)===bgType);
+      }
+      if(this.backgroundPatternType!==bgType)this.backgroundPatternTime=0;
+      this.backgroundPatternType=bgType;
+      this.backgroundPatternHost.visible=true;
+      this.background.visible=false;
+      this.tickBackgroundPattern(0);
+      return;
+    }
+    this.backgroundPatternType=0;
+    this.backgroundPatternHost.visible=false;
+    await this.image(this.background,bg,version,bgType);
+  }
+  private tickBackgroundPattern(dt:number){
+    if(!this.backgroundPattern||!this.backgroundPatternHost.visible||!this.backgroundPatternType)return;
+    this.backgroundPatternTime+=dt;
+    const t=this.backgroundPatternTime;
+    const type=this.backgroundPatternType;
+    const baseOf=(path:string)=>{
+      const node=this.backgroundPattern?.getNode(path);
+      if(!node)return undefined;
+      let base=this.backgroundPatternBase.get(path);
+      if(!base){base={x:node.x,y:node.y};this.backgroundPatternBase.set(path,base);}
+      return {node,base};
+    };
+    if(type===4){
+      const entry=baseOf(BG_PATTERN_ROOT+'/PatternTypeA');
+      if(entry)entry.node.position.set(entry.base.x+((t*86.6)%260),entry.base.y+((t*87)%261));
+    }else if(type===5){
+      const entry=baseOf(BG_PATTERN_ROOT+'/PatternTypeB');
+      if(entry)entry.node.x=entry.base.x+((t*84)%80);
+    }else if(type===6){
+      const entry=baseOf(BG_PATTERN_ROOT+'/PatternTypeC/PatternImage');
+      if(entry)entry.node.x=entry.base.x+((t*64)%192);
+    }else if(type===7){
+      const entry=baseOf(BG_PATTERN_ROOT+'/PatternTypeD/PatternImage');
+      if(entry)entry.node.x=entry.base.x-((t*52.3)%157);
+    }else if(type===8){
+      const entry=baseOf(BG_PATTERN_ROOT+'/PatternTypeE');
+      if(entry)entry.node.rotation=Math.sin(t*Math.PI/1.025)*0.04;
+    }
   }
   private async updateCG(event:DialogueEvent,version:number){
     const key=String(event.CG??''),oldKey=this.cgKey;this.cgKey=key;
@@ -346,6 +424,7 @@ export class StoryScene {
     if(!this.cgSpine||this.cgSpineKey!==asset.id){
       try{
         await Assets.load([asset.skeletonUrl,asset.atlasUrl]);if(version!==this.version||this.dead)return;
+        useAtlasDimensions(Assets.get(asset.atlasUrl));
         this.cgSpine?.destroy({children:true,texture:false,baseTexture:false});
         this.cgSpine=Spine.from(asset.skeletonUrl,asset.atlasUrl,{autoUpdate:false});this.cgSpine.scale.set(asset.scale??1);this.cgSpine.eventMode='none';this.cgSpineKey=asset.id;
         plane.addChild(this.cgSpine);
@@ -420,14 +499,23 @@ export class StoryScene {
     this.audio.enter({...event,Voice:dialogueVoiceKey(event,this.options.manifest.scriptReactionSpeakers)},s.epoch,seconds=>this.options.player.setVoiceDuration(seconds,s.epoch));
     this.scriptReactions.enter(event,this.options.manifest.scriptReactionSpeakers??{heroes:{},npcs:[]});
     this.setupCameras(event);
-    const bg=strings(event.BG)[0];
+    const hasTransition=Number(event.CGType)!==8&&Number(event.Transition??0)>0;
+    if(hasTransition&&Number(event.TextType)!==4){this.clearRetiredNarration();for(const view of this.views.values())view.visible=false;}
     const tasks:Promise<unknown>[]=[];
-    if(bg){this.backgroundKey=bg;tasks.push(this.image(this.background,bg,version));}
+    tasks.push(this.updateBackground(event,version));
     tasks.push(this.updateCG(event,version),this.mindEffects.ready);
-    tasks.push(this.applyActors(s),this.effects.ready,this.filters.ready);if(Number(event.CGType)!==8)tasks.push(this.transitions.enter(event));this.layoutText(s);
-    if(event.TextType===5)tasks.push(this.setTitleNumber());
+    tasks.push(this.applyActors(s),this.effects.ready,this.filters.ready);
+    if(Number(event.CGType)!==8)tasks.push(this.transitions.enter(event));
+    if(!hasTransition){
+      this.layoutText(s);
+      if(event.TextType===5)tasks.push(this.setTitleNumber());
+    }
     await Promise.all(tasks);
     if(this.dead||version!==this.version)return;
+    if(hasTransition){
+      this.layoutText(s);
+      if(event.TextType===5){await this.setTitleNumber();if(this.dead||version!==this.version)return;}
+    }
     const f=s.characters;
     if(f)for(let slot=0;slot<7;slot++){
       if(route?.prior.length)this.actors.restoreMonitorPhase(slot,(names,current,asset)=>
@@ -506,7 +594,9 @@ export class StoryScene {
     const type=Number(e.TextType);
     const key=type===5?'TitleText/TitleText':type===12?'MangaText/MangaNarrationText':[9,10,11].includes(type)?'MangaText/MangaNormalText':type===13?'FixText/AnimeText':type===3?'FixText/NarrationText':type===7?'FixText/ClearText':[14,15].includes(type)?'FixText/FullScreenText':[16,19].includes(type)?'FixText/ScrollText':type===6?'FixText/InfoText':type===17?'FixText/NormalTextNews':type===18?'FixText/NarrationTextNews':'FixText/NormalText';
     const view=this.views.get(key);if(!view)return;
-    this.activeView=view;view.visible=Boolean(s.text)&&!this.hidden;
+    const hasText=Boolean(s.text);
+    this.activeView=hasText?view:undefined;view.visible=hasText&&!this.hidden;
+    if(!hasText){this.body.visible=false;this.bubbleMotion=undefined;return;}
     const path=ROOT+'/'+key;
     this.bubbleMotion=undefined;
     if(key==='FixText/NormalText'){
@@ -541,7 +631,7 @@ export class StoryScene {
     if(manga){
       const padding=narration?150:180,minW=narration?400:700,minH=narration?400:320,maxW=narration?682:894;
       const w=Math.min(maxW,Math.max(minW,this.body.measuredWidth+padding)),h=Math.max(minH,this.body.measuredHeight+padding);
-      const [bx,by]=bubblePositions[Number(e.BubbleUid)]??[0,0];
+      const [bx,by]=this.options.bubbleTable?.[String(Number(e.BubbleUid))]??bubblePositions[Number(e.BubbleUid)]??[0,0];
       const rootX=bx+Number(e.BubblePosX||0),rootY=by+Number(e.BubblePosY||0);
       view.setRect(path,{m_AnchoredPosition:{x:rootX,y:rootY}});
       if(narration){const z=(rootX>0?-2:2)*Math.PI/180;view.setRect(path,{m_LocalRotation:{x:0,y:0,z:Math.sin(z/2),w:Math.cos(z/2)}});}
@@ -646,7 +736,7 @@ export class StoryScene {
     }));
   }
   private async captureRetiringText(s:StorySnapshot){
-    const p=s.retiringPresentation;if(!p||!this.activeView||this.retiredTexts.some(v=>v.epoch===p.epoch))return;
+    const p=s.retiringPresentation;if(!p||!this.activeView||!this.activeView.visible||this.retiredTexts.some(v=>v.epoch===p.epoch))return;
     const pair=[...this.views.entries()].find(([,view])=>view===this.activeView);if(!pair)return;
     const [key,view]=pair,root=ROOT+'/'+key;
     const node=view.getNode(key==='MangaText/MangaNormalText'?root+'/Base':root)!;
@@ -688,15 +778,16 @@ export class StoryScene {
     this.tickBubble();
     this.moves.tick(dt);
     this.effects.tick(dt);
+    this.tickBackgroundPattern(dt);
     this.filters.tick(dt);if(this.cgSpine?.visible)this.cgSpine.update(dt);
     this.transitions.tick(dt);
     if(this.movieTransition&&!this.transitions.isRunning())this.movieTransition.finish();
     if(!this.moves.isRunning()&&!this.cameraTimeline.isRunning()&&!this.transitions.isRunning())this.options.player.completeVisual(this.epoch);
     for(const view of this.views.values())if(view.visible)view.tick(dt);
     this.mindControls.tick(dt);
-    this.options.player.setEffectsComplete(this.movie.isEndEffect&&this.specialEvents.isEndEffect&&this.scriptReactions.isEndEffect({auto:this.options.player.snapshot().auto,forceAuto:Number(this.last?.event?.ForceAuto??0)}),this.epoch);
+    this.options.player.setEffectsComplete(this.movie.isEndEffect&&this.specialEvents.isEndEffect&&this.scriptReactions.isEndEffect({auto:Boolean(this.last?.auto),forceAuto:Number(this.last?.event?.ForceAuto??0)}),this.epoch);
     this.options.player.tick(dt,holdNavigation);
-    this.tickPresentation(this.options.player.snapshot());
+    if(this.last)this.tickPresentation(this.last);
     if(this.monitor)this.updateMonitor();
   }
   get eventTime(){return this.monitorChoiceTime??this.elapsed;}

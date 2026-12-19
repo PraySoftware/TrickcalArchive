@@ -12,6 +12,40 @@ function close(actual:number, expected:number) {
   assert.ok(Math.abs(actual-expected)<1e-8, `${actual} != ${expected}`);
 }
 
+test('slow high zoom respects defaults, authored time, delay and instant cut',()=>{
+  const t=timeline();
+  t.enter({CameraType:[10],CameraX:[-2],CameraY:[.5],CameraDelay:[1]});
+  assert.equal(t.timing.seconds,4);
+  t.tick(1);assert.deepEqual(t.state,initial);
+  t.tick(1.5);close(t.state.scaleX,1.75);
+  t.tick(1.5);close(t.state.scaleY,2);close(t.state.x,1528);close(t.state.y,-121);
+  t.enter({CameraType:[10],CameraTime:[5]});assert.equal(t.timing.seconds,5);
+  t.reset();t.enter({CameraType:[10],CameraTime:[-1]});close(t.state.scaleX,2);
+});
+
+test('spin is linear, repeats after completion and supports reverse loops',()=>{
+  const t=timeline();
+  for (const seconds of [0,-1,4]) {
+    const duration=seconds>0 ? seconds : .8;
+    t.enter({CameraType:[11],CameraTime:[seconds]});
+    t.tick(duration/4);close(t.state.rotation,Math.PI/2);
+    t.tick(duration*.75);assert.deepEqual(t.state,initial);
+  }
+  t.enter({CameraType:[11],CameraTime:[1],CameraLoop:[true]});
+  t.tick(1.75);close(t.state.rotation,Math.PI/2);
+});
+
+test('horizontal shake is relative and returns after 20 legs even on large seeks',()=>{
+  const old={...initial,x:50,y:4,rotation:.2}, t=timeline(old);
+  for(const [when,x] of [[0,50],[.1,20],[.15,65],[.2,80],[.3,20],[1.9,20],[2,50]]){
+    t.reset(old);t.enter({CameraType:[13],CameraTime:[2],CameraX:[3],CameraY:[30]});
+    t.tick(when);close(t.state.x,x);close(t.state.y,4);close(t.state.rotation,.2);
+  }
+  t.reset();t.enter({CameraType:[11,13],CameraTime:[1,-1],CameraX:[0,-2]});
+  t.tick(.25);close(t.state.x,20);close(t.state.rotation,Math.PI/2);
+  t.tick(.75);assert.deepEqual(t.state,initial);assert.deepEqual(t.getDiagnostics(),[]);
+});
+
 test('eye zoom reaches native coordinates after the explicit duration',()=>{
   const t=timeline();t.enter({CameraType:[9],CameraX:[1.5],CameraY:[1],CameraTime:[.6]});
   assert.equal(t.isRunning(),true);t.tick(.6);
@@ -165,9 +199,9 @@ test('enter cancels old callbacks, none preserves current state, and snapshots c
 });
 
 test('unverified camera types and malformed inputs stay finite and produce diagnostics',()=>{
-  const t=timeline();t.enter({CameraType:[10,999,3,0,0,9],CameraTime:[0,0,1],CameraX:[0,0,NaN]});
+  const t=timeline();t.enter({CameraType:[22,999,3,0,0,9],CameraTime:[0,0,1],CameraX:[0,0,NaN]});
   t.tick(NaN);t.tick(-1);t.tick(2);
-  assert.ok(t.getDiagnostics().some((s:string)=>s.includes('10')));
+  assert.ok(t.getDiagnostics().some((s:string)=>s.includes('22')));
   assert.ok(t.getDiagnostics().some((s:string)=>s.includes('999')));
   assert.ok(t.getDiagnostics().some((s:string)=>/5|五/.test(s)));
   assert.ok(Object.values(t.state).every(Number.isFinite));

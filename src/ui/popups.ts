@@ -633,27 +633,29 @@ export class StoryPopupLayer extends Container {
     ];
     if (!this.model.speedOptions) this.report("popup-speed-presets-unverified");
     const updateSelections = () => {
-      for (let i = 0; i < 3; i++)
-        view.setActive(
-          root +
-            "/ContentsGroup/SpeedOptionGroup/TalkSpeed/TalkBtn" +
-            i +
-            "/Select",
-          speeds[i] !== undefined &&
-            Math.abs(speeds[i].value - (this.model.speed ?? 1)) < 1e-8,
-        );
-      for (let i = 0; i < 5; i++)
-        view.setActive(
-          root +
-            "/ContentsGroup/SpeedOptionGroup/ChangeSpeed/ChangeBtn" +
-            i +
-            "/Select",
-          this.model.changeSpeedOptions?.[i] !== undefined &&
-            Math.abs(
-              this.model.changeSpeedOptions[i].value -
-                (this.model.changeSpeed ?? 1),
-            ) < 1e-8,
-        );
+      view.batchUpdate(() => {
+        for (let i = 0; i < 3; i++)
+          view.setActive(
+            root +
+              "/ContentsGroup/SpeedOptionGroup/TalkSpeed/TalkBtn" +
+              i +
+              "/Select",
+            speeds[i] !== undefined &&
+              Math.abs(speeds[i].value - (this.model.speed ?? 1)) < 1e-8,
+          );
+        for (let i = 0; i < 5; i++)
+          view.setActive(
+            root +
+              "/ContentsGroup/SpeedOptionGroup/ChangeSpeed/ChangeBtn" +
+              i +
+              "/Select",
+            this.model.changeSpeedOptions?.[i] !== undefined &&
+              Math.abs(
+                this.model.changeSpeedOptions[i].value -
+                  (this.model.changeSpeed ?? 1),
+              ) < 1e-8,
+          );
+      });
     };
     for (let i = 0; i < 3; i++) {
       const path =
@@ -739,7 +741,9 @@ export class StoryPopupLayer extends Container {
     );
     const modePath=root+'/ContentsGroup/ModeOptionGroup/EpisodeAnother';
     const updateMode=()=>{
-      for(let i=0;i<2;i++)view.setActive(modePath+'/ModeBtn'+i+'/Select',Boolean(this.model.automaticChoice)===(i===1));
+      view.batchUpdate(()=>{
+        for(let i=0;i<2;i++)view.setActive(modePath+'/ModeBtn'+i+'/Select',Boolean(this.model.automaticChoice)===(i===1));
+      });
     };
     for(let i=0;i<2;i++)this.bind(view,modePath+'/ModeBtn'+i,()=>{
       const value=i===1;if(Boolean(this.model.automaticChoice)===value)return;
@@ -759,14 +763,16 @@ export class StoryPopupLayer extends Container {
     const set = (value: number, emit: boolean) => {
       value = Math.max(0, Math.min(1, value));
       this.model.volumes = { ...this.model.volumes, [key]: value };
-      view.setText(base + "/Value/Text", String(Math.round(value * 100)));
-      const fill = path + "/Fill Area/Fill";
-      view.setRect(fill, { m_AnchorMin:{x:0,y:0},m_AnchorMax: { x: value, y: 1 } });
-      view.setRect(path + "/Handle Slide Area/Handle", {
-        m_AnchorMin: { x: value, y: 0 },
-        m_AnchorMax: { x: value, y: 1 },
+      view.batchUpdate(() => {
+        view.setText(base + "/Value/Text", String(Math.round(value * 100)));
+        const fill = path + "/Fill Area/Fill";
+        view.setRect(fill, { m_AnchorMin:{x:0,y:0},m_AnchorMax: { x: value, y: 1 } });
+        view.setRect(path + "/Handle Slide Area/Handle", {
+          m_AnchorMin: { x: value, y: 0 },
+          m_AnchorMax: { x: value, y: 1 },
+        });
+        view.setActive(base + "/ToggleMute/On", value === 0);
       });
-      view.setActive(base + "/ToggleMute/On", value === 0);
       // TMP/Toggle/handle changes rebuild source Rects; retain ScrollRect's runtime position.
       for(const scroll of this.scrolls)if(scroll.view===view)this.scrollTo(scroll,scroll.offset);
       if (emit) this.emitAction("volume", { [key]: value });
@@ -825,68 +831,94 @@ export class StoryPopupLayer extends Container {
       view.getRect(contentPath)?.width ??
       this.options.width;
     let y = 40;
-    for (const row of this.model.history ?? []) {
-      const rowView = await PrefabView.create(
-        { ...rowLayout, runtimeLayout: true },
-        this.manifest(),
-        cellRoot,
-        width,
-        height,
+    const rows = this.model.history ?? [];
+    const rowManifest = this.manifest();
+    const rowPrefabLayout = { ...rowLayout, runtimeLayout: true };
+    const texts = rowLayout.texts;
+    const sender = texts.find((t) =>
+      /\/(Name|Sender|Speaker)(\/Text)?$/.test(t.path),
+    );
+    const body = texts.find(
+      (t) => t !== sender && /\/(Text|Desc|Dialogue)$/.test(t.path),
+    );
+    const contentRectWidth = view.getRect(contentPath)?.width ?? width;
+    const rowStep = Math.max(height, sourceRoot?.transform.m_SizeDelta?.y ?? height) + 40;
+    const batchSize = 16;
+    for (let start = 0; start < rows.length; start += batchSize) {
+      const batch = rows.slice(start, start + batchSize);
+      const created = await Promise.all(
+        batch.map(async (row) => {
+          const rowView = await PrefabView.create(
+            rowPrefabLayout,
+            rowManifest,
+            cellRoot,
+            width,
+            height,
+          );
+          if (!this.active(revision)) {
+            rowView.destroy({ children: true });
+            return null;
+          }
+          const cell = rowView.getNode(cellRoot);
+          rowView.batchUpdate(() => {
+            if (cell)
+              rowView.setRect(cellRoot, {
+                m_AnchorMin: { x: 0, y: 1 },
+                m_AnchorMax: { x: 0, y: 1 },
+                m_AnchoredPosition: { x: 0, y: 0 },
+                m_Pivot: { x: 0, y: 1 },
+                m_SizeDelta: { x: width, y: height },
+              });
+            if (sender) rowView.setText(sender.path, row.sender ?? "");
+            if (body) rowView.setText(body.path, row.text);
+            rowView.setActive(cellRoot + "/ButtonGroup/MoveBtn", row.canSeek !== false);
+            rowView.setActive(cellRoot + "/ButtonGroup/VoiceBtn", Boolean(row.voice));
+          });
+          if (body) await applyHistoryContent(rowView, cellRoot, body.path, row);
+          await applyHistoryIdentity(rowView, cellRoot, row);
+          if (!this.active(revision)) {
+            rowView.destroy({ children: true });
+            return null;
+          }
+          return { row, rowView };
+        }),
       );
       if (!this.active(revision)) {
-        rowView.destroy({ children: true });
+        for (const item of created) item?.rowView.destroy({ children: true });
         return;
       }
-      this.viewLayouts.set(rowView, rowLayout);
-      this.extras.push(rowView);
-      content.addChild(rowView);
-      const cell = rowView.getNode(cellRoot);
-      if (cell)
-        rowView.setRect(cellRoot, {
-          m_AnchorMin: { x: 0, y: 1 },
-          m_AnchorMax: { x: 0, y: 1 },
-          m_AnchoredPosition: { x: 0, y: 0 },
-          m_Pivot: { x: 0, y: 1 },
-          m_SizeDelta: { x: width, y: height },
+      for (const item of created) {
+        if (!item) continue;
+        const { row, rowView } = item;
+        this.viewLayouts.set(rowView, rowLayout);
+        this.extras.push(rowView);
+        content.addChild(rowView);
+        if (!body)
+          this.report("missing-history-body-binding", {
+            uid: row.uid,
+            paths: texts.map((t) => t.path),
+          });
+        rowView.position.set(
+          Math.max(0, (contentRectWidth - width) / 2),
+          y,
+        );
+        if (row.canSeek !== false)
+          this.bind(rowView, cellRoot + "/ButtonGroup/MoveBtn", () =>
+            this.emitAction("seek", row.uid),
+          );
+        if (row.voice)
+          this.bind(rowView, cellRoot + "/ButtonGroup/VoiceBtn", () =>
+            this.emitAction("voice", row.uid),
+          );
+        this.extraPlacements.push({
+          view: rowView,
+          root: cellRoot,
+          size: { width, height },
+          x: rowView.x,
+          y,
         });
-      const texts = rowLayout.texts;
-      const sender = texts.find((t) =>
-        /\/(Name|Sender|Speaker)(\/Text)?$/.test(t.path),
-      );
-      const body = texts.find(
-        (t) => t !== sender && /\/(Text|Desc|Dialogue)$/.test(t.path),
-      );
-      if (sender) rowView.setText(sender.path, row.sender ?? "");
-      if (body) {
-        rowView.setText(body.path, row.text);
-        await applyHistoryContent(rowView,cellRoot,body.path,row);
+        y += rowStep;
       }
-      await applyHistoryIdentity(rowView,cellRoot,row);
-      if(!this.active(revision))return;
-      if (!body)
-        this.report("missing-history-body-binding", {
-          uid: row.uid,
-          paths: texts.map((t) => t.path),
-        });
-      rowView.position.set(
-        Math.max(0, ((view.getRect(contentPath)?.width ?? width) - width) / 2),
-        y,
-      );
-      rowView.setActive(cellRoot+'/ButtonGroup/MoveBtn',row.canSeek!==false);
-      if(row.canSeek!==false)this.bind(rowView, cellRoot + "/ButtonGroup/MoveBtn", () =>
-        this.emitAction("seek", row.uid),
-      );
-      rowView.setActive(cellRoot + "/ButtonGroup/VoiceBtn", Boolean(row.voice));
-      if(row.voice)this.bind(rowView,cellRoot+'/ButtonGroup/VoiceBtn',()=>this.emitAction('voice',row.uid));
-      this.extraPlacements.push({
-        view: rowView,
-        root: cellRoot,
-        size: { width, height },
-        x: rowView.x,
-        y,
-      });
-      y +=
-        Math.max(height, sourceRoot?.transform.m_SizeDelta?.y ?? height) + 40;
     }
     const s = this.makeScroll(
       view,
@@ -947,15 +979,17 @@ export class StoryPopupLayer extends Container {
         y = cell?cell.y+cell.height/2:
           this.options.height / 2 +
           (i - (choices.length - 1) / 2) * (height + gap);
-      view.setRect(root, {
-        m_AnchorMin: { x: 0, y: 1 },
-        m_AnchorMax: { x: 0, y: 1 },
-        m_AnchoredPosition: { x, y: -y },
-        m_SizeDelta: { x: cell?.width??width, y: cell?.height??height },
-        m_Pivot: { x: 0.5, y: 0.5 },
+      view.batchUpdate(() => {
+        view.setRect(root, {
+          m_AnchorMin: { x: 0, y: 1 },
+          m_AnchorMax: { x: 0, y: 1 },
+          m_AnchoredPosition: { x, y: -y },
+          m_SizeDelta: { x: cell?.width??width, y: cell?.height??height },
+          m_Pivot: { x: 0.5, y: 0.5 },
+        });
+        view.setText(root + "/Text", choice.text);
+        view.setActive(root + "/DialogueBranchSlotAutoTimeSlot", false);
       });
-      view.setText(root + "/Text", choice.text);
-      view.setActive(root + "/DialogueBranchSlotAutoTimeSlot", false);
       this.bind(view, root, () => this.selectBranch(view,choice.slot));
       this.extraPlacements.push({ view, root, size: { width:cell?.width??width, height:cell?.height??height }, x, y });
       if(this.options.branchController){

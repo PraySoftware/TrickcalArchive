@@ -11,6 +11,7 @@ import type {
   AnimationStateListener,
   Bone,
 } from "@esotericsoftware/spine-core";
+import { useAtlasDimensions } from "./atlas-size.ts";
 import { resolveCapabilities } from "./capabilities.ts";
 import {
   GestureMachine,
@@ -103,6 +104,7 @@ type Diagnostic = { kind: string; slot?: number; [key: string]: unknown };
 const assetKey = (asset: ActorAsset) =>
   JSON.stringify([asset.id, asset.skeletonUrl, asset.atlasUrl, asset.authoredClips ?? []]);
 function createActorSpine(asset: ActorAsset): Spine {
+  useAtlasDimensions(Assets.get(asset.atlasUrl));
   const stock = Spine.from(asset.skeletonUrl, asset.atlasUrl, {autoUpdate:false});
   if (!asset.authoredClips?.length) return stock;
   try {

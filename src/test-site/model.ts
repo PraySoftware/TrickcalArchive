@@ -60,6 +60,7 @@ const CATEGORY_ORDER: readonly number[] = [
   108, // Mini Events
   109, // Dimension Stories
   112, // Stage Cutscenes
+  113, // Anniversary Stories
   117, // Elias Frontier / Arena
   116, // Teasers & Extras
   110, // Recap / Replay
@@ -76,6 +77,7 @@ const CATEGORY_LABELS: Record<number, Record<TextLanguage, string>> = {
   110: {'zh-CN': '再次查看', 'zh-TW': '再次查看', en: 'Recap & Extras', ja: '振り返り'},
   111: {'zh-CN': '意念体故事', 'zh-TW': '意念體故事', en: 'Memory Stories', ja: '思念体ストーリー'},
   112: {'zh-CN': '关卡内演出', 'zh-TW': '關卡內演出', en: 'Stage Cutscenes', ja: 'ステージ演出'},
+  113: {'zh-CN': '周年剧情', 'zh-TW': '週年劇情', en: 'Anniversary', ja: 'アニバーサリー'},
   114: {'zh-CN': '冒险协会', 'zh-TW': '冒險協會', en: 'Adventure Guild', ja: '冒険協会'},
   116: {'zh-CN': '预告与附加剧情', 'zh-TW': '預告與附加劇情', en: 'Teasers & Bonus', ja: '予告・追加ストーリー'},
   117: {'zh-CN': '艾利亚斯竞技场', 'zh-TW': '艾利亞斯競技場', en: 'Elias Arena', ja: 'エリアスアリーナ'},
@@ -104,13 +106,22 @@ export function selectPlayback(entry: SiteEpisode, prefs: LanguagePreferences): 
   throw Error('No checked language combination');
 }
 
-export function playerURL(base: string, entry: SiteEpisode, prefs: LanguagePreferences) {
+export function playerURL(
+  base: string,
+  entry: SiteEpisode,
+  prefs: LanguagePreferences,
+  options?: {eventUid?: number; resume?: boolean},
+) {
   const p = new URLSearchParams({
     episode: String(entry.uid),
     ...prefs,
     catalog: entry.catalog,
     manifest: entry.manifest,
   });
+  if (options?.eventUid && Number.isSafeInteger(options.eventUid) && options.eventUid > 0) {
+    p.set('event', String(options.eventUid));
+    if (options.resume) p.set('resume', '1');
+  }
   return base.replace(/\/?$/, '/') + 'player.html?' + p;
 }
 

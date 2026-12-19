@@ -53,3 +53,18 @@ test('audio/mpeg and allowlisted shard 2 replica route cleanly without untrusted
  assert.equal(res.headers.get('Content-Type'),'audio/mpeg');
  assert.equal(calls[0],'https://trickcal-story-assets-2.pages.dev/unit-v2/media/pool/'+sha+'.mp3');
 });
+
+test('video/mp4 and allowlisted shard 4 replica route cleanly without untrusted hosts',async()=>{
+ const mp4Path='/trickcal/media/pool/'+sha+'.mp4';
+ const mp4Entry={id,sha256:sha,size:6,type:'video/mp4',replica_etag:'c'.repeat(32),replica_shard:4};
+ const calls=[];
+ const handler=createMediaHandler({release:'unit-v4',files:{[mp4Path]:mp4Entry}},{
+  originFetch:async req=>{calls.push(req.url);return new Response('abcdef',{headers:{'content-length':'6','etag':'"'+'c'.repeat(32)+'"'}})},
+  cache:{async match(){},async put(){}},
+ });
+ const env={ENABLE_STATIC_REPLICA:'true',FILE_API_KEY:'k',CF_ACCESS_CLIENT_ID:'i',CF_ACCESS_CLIENT_SECRET:'s',IP_LIMIT:{async limit(){return {success:true}}},ORIGIN_BUDGET:{getByName(){return {async reserve(){return false}}}}};
+ const res=await handler(new Request('https://archive.praysoftware.moe'+mp4Path),env,{waitUntil(){}});
+ assert.equal(res.status,200);
+ assert.equal(res.headers.get('Content-Type'),'video/mp4');
+ assert.equal(calls[0],'https://trickcal-story-assets-4.pages.dev/unit-v4/media/pool/'+sha+'.mp4');
+});

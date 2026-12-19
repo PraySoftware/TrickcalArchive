@@ -11,7 +11,7 @@ from prepare_audio_identity import native_dialogue_voice_path, narrow_audio_rows
 from pathlib import Path
 from urllib.parse import unquote
 from functools import lru_cache
-import argparse, collections, copy, datetime, gzip, hashlib, io, json, math, os, shutil, sqlite3, sys, wave, struct
+import argparse, collections, copy, datetime, gzip, hashlib, io, json, math, os, re, shutil, sqlite3, sys, wave, struct
 
 
 def read(path):
@@ -98,9 +98,12 @@ class Builder:
         self.audio_identities = {}
         self.audio_cache = {}
         self.runtime_root = Path(args.runtime_resources).resolve() if getattr(args, 'runtime_resources', None) else None
+        self.allow_unvoiced = bool(getattr(args, 'allow_unvoiced', False))
         self.assets, self.requirements, self.rejected, self.entries = {}, {}, [], []
         self.missing_reactions = []
         self.voice_fallbacks = []
+        self.missing_voices = []
+        self.missing_audio = []
         self.missing_skin_portraits = []
         self.native = {}
         self.rows = collections.defaultdict(list)
@@ -241,8 +244,14 @@ class Builder:
             (manifest['audio'] if lang == 'kor' else manifest['audioLocales'].setdefault(lang, {}))[key] = url
             found.add(lang)
         if not found:
-            manifest['audio'][key] = self.native_audio(key)
-            found.add('original')
+            try:
+                manifest['audio'][key] = self.native_audio(key)
+                found.add('original')
+            except ValueError as exc:
+                if self.allow_unvoiced and str(exc).startswith('Missing exact audio path: '):
+                    self.missing_voices.append({'episode': int(event.get('EpisodeUid') or 0), 'uid': int(event.get('Uid') or 0), 'key': key})
+                    return
+                raise
         for lang in voices:
             if lang not in found:
                 self.voice_fallbacks.append({'episode': int(event.get('EpisodeUid') or 0), 'uid': int(event.get('Uid') or 0), 'requested': lang, 'available': sorted(found), 'key': key})
@@ -377,6 +386,40 @@ class Builder:
                 keys = {r.get('audioKey') for g in interactions['groups'].values() for r in g['rows']}
                 localized = interactions.setdefault('audioLocales', {}).setdefault('jpn', {})
                 localized.update({key: voices[key] for key in sorted(keys - {None}) if key in voices})
+                # Merge all heroes' default-outfit pinch/pat/tickle/smash reactions and KOR/JPN voices
+                # from prepared costumes/*.json so every hero in every story has interaction voices.
+                costumes_dir = self.prepared / 'data/costumes'
+                if costumes_dir.is_dir():
+                    for cf in sorted(costumes_dir.glob('*.json')):
+                        cat_data = read(cf)
+                        outfits = cat_data.get('outfits') or []
+                        if not outfits:
+                            continue
+                        unit_uid = int(cat_data.get('unitUid') or 0)
+                        if not unit_uid:
+                            continue
+                        default_o = next((o for o in outfits if o.get('isDefault')), outfits[0])
+                        skin_uid = int(default_o.get('uid') or 0)
+                        rows = default_o.get('reactions') or []
+                        if not skin_uid or not rows:
+                            continue
+                        char_key = str(unit_uid)
+                        if char_key not in interactions['characters']:
+                            interactions['characters'][char_key] = {'defaultSkinUid': skin_uid, 'skinUids': [skin_uid]}
+                        else:
+                            if skin_uid not in interactions['characters'][char_key].get('skinUids', []):
+                                interactions['characters'][char_key].setdefault('skinUids', []).append(skin_uid)
+                        group_key = str(skin_uid)
+                        if group_key not in interactions['groups']:
+                            hero_uid = rows[0].get('HeroUid')
+                            if hero_uid and hero_uid != unit_uid and all(r.get('SkinUid') == skin_uid and r.get('HeroUid') == hero_uid for r in rows):
+                                interactions['groups'][group_key] = {'rows': rows, 'costumeAlias': {'unitUid': unit_uid, 'heroUid': hero_uid}}
+                            else:
+                                interactions['groups'][group_key] = {'rows': rows}
+                        for k, u in (default_o.get('audio', {}).get('kor') or {}).items():
+                            interactions['assets'].setdefault(k, {'url': u})
+                        for k, u in (default_o.get('audio', {}).get('jpn') or {}).items():
+                            localized.setdefault(k, u)
                 write(target, interactions)
                 queue.extend(urls(interactions))
                 continue
@@ -403,13 +446,19 @@ class Builder:
                 while queue:
                     url=queue.pop()
                     if url in copied:continue
-                    copied.add(url);rel=url.lstrip('/');source=self.runtime_root/'public'/rel;target=self.out/rel
+                    copied.add(url);rel=unquote(url).lstrip('/');source=self.runtime_root/'public'/rel;target=self.out/rel
                     if not source.is_file():raise ValueError('Runtime definition dependency unavailable: '+url)
                     target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
                     if source.suffix=='.json':queue.extend(urls(read(source)))
                 category=Path(record['path']).parent.name
                 name=Path(record['path']).name.removesuffix('.runtime.json')
                 common['effectResources' if category=='effects' else 'filterResources'][name]='/'+record['path']
+        # Export full native DialogueBubble positions (401 rows; covers BubbleUid > 18 such as 28/33).
+        bubble_src = self.cn / 'tables/DialogueBubble.json.gz'
+        if bubble_src.is_file():
+            raw_bubbles = read(bubble_src)
+            bubble_map = {str(k): [float(v[1]), float(v[2])] for k, v in raw_bubbles.items() if isinstance(v, list) and len(v) >= 3}
+            write(self.out / 'data/tables/DialogueBubble.json', bubble_map)
         # Boot presence checks use these; launched episodes use their own manifests/catalogs.
         write(self.out / 'data/manifest.json', common)
         write(self.out / 'data/catalog.json', {'chapters': []})
@@ -454,10 +503,18 @@ class Builder:
                 requirements.append({'asset':asset['id'],'animation':rec['binding']['idleAnimation']})
                 continue
             if kind in ['BG', 'CG']:
+                if kind == 'BG' and (re.fullmatch(r'#?[a-fA-F0-9]{6}([a-fA-F0-9]{2})?', key) or key.lower() in ('white', 'black')):
+                    continue
                 manifest['images'][key] = self.media(kind, key)
             elif kind in ['BGM', 'SFX', 'Voice_kor', 'Voice_jpn']:
                 dest = manifest['audioLocales']['jpn'] if kind == 'Voice_jpn' else manifest['audio']
-                dest[key] = self.media(kind, key)
+                try:
+                    dest[key] = self.media(kind, key)
+                except ValueError as exc:
+                    if self.allow_unvoiced and kind in ['BGM', 'SFX']:
+                        self.missing_audio.append({'episode': int(eid), 'kind': kind, 'key': key, 'reason': str(exc)})
+                        continue
+                    raise
             elif kind in ['Character', 'CG_Spine']:
                 roots = self.resolutions.get((kind, key), [])
                 resolved = [self.actor(root, kind, key) for root in roots]
@@ -494,6 +551,8 @@ class Builder:
                     manifest['characters'][uid] = {'assetId': asset['id'], 'displayName': name, 'color': color}
                     manifest['actors'][asset['id']] = asset
             elif kind == 'Effect' and key.split(':', 1)[1] != 'Cartoon_Boom_1' and key.split(':', 1)[1] not in manifest.get('effectResources',{}):
+                if self.allow_unvoiced and key.split(':', 1)[1] == 'UNRESOLVED':
+                    continue
                 raise ValueError('Effect has no converted runtime: ' + key)
             elif kind == 'Filter' and key not in ['Spotlight_1', 'Cartoon_Focus_Filter_1', 'Cartoon_Focus_Filter_2'] and key not in manifest.get('filterResources',{}):
                 raise ValueError('Filter has no converted runtime: ' + key)
@@ -520,12 +579,13 @@ class Builder:
                 skin = (f.get('Skins') or [None]*7)[slot] or manifest['actorSkinDefaults'].get(variant) or default
                 requirements.append({'asset': aid, 'animation': animation, 'frameMotion':True,'characterType':typ, 'skin': skin, 'skinFallbacks':[default,'default']})
         self.portraits(ep, manifest)
+        effective_voices = voices or (['kor', 'jpn'] if self.allow_unvoiced and manifest.get('audioLocales', {}).get('jpn') else (['kor'] if self.allow_unvoiced else []))
         category, ch, meta = self.meta[eid]
         entry = {'uid': int(eid), 'chapterUid': check['chapter'], 'title': meta['name'],
                  'titles': {k: v.get(meta.get('titleKey', ''), meta['name']) for k, v in self.locales.items()},
                  'chapterTitle': ch['name'], 'category': str(category['uid']), 'categoryTitle': category['name'],
                  'order': (ch.get('order') or 0)*1000 + (meta.get('order') or 0),
-                 'languages': [{'story': lang, 'voice': voice} for lang, missing in check['missing_text'].items() if missing == 0 for voice in voices],
+                 'languages': [{'story': lang, 'voice': voice} for lang, missing in check['missing_text'].items() if missing == 0 for voice in effective_voices],
                  'catalog': f'/data/entries/{eid}/catalog.json', 'manifest': f'/data/entries/{eid}/manifest.json'}
         listing = classify_story(category, ch, meta, self.locales)
         if not listing['listed']:
@@ -598,7 +658,10 @@ class Builder:
         self.common()
         self.chapter_episodes = collections.defaultdict(dict)
         self.excluded = []
-        candidates = [(eid, c) for eid, c in self.checks.items() if c['passes_exports']['anyText_anyVoice'] or self.recovered and self.recovered.complete_voices(eid) is not None]
+        if self.allow_unvoiced:
+            candidates = [(eid, c) for eid, c in self.checks.items() if c['missing_text'].get('zh-CN', 1) == 0 or c['passes_exports']['anyText_anyVoice'] or (self.recovered and self.recovered.complete_voices(eid) is not None)]
+        else:
+            candidates = [(eid, c) for eid, c in self.checks.items() if c['passes_exports']['anyText_anyVoice'] or self.recovered and self.recovered.complete_voices(eid) is not None]
         if retry_rejected:
             prior = read(self.out / 'audit/candidates.json')
             old_audit = read(self.out / 'audit/preparation.json')
@@ -670,7 +733,7 @@ class Builder:
         report = {'version': 1, 'generatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'episodes': self.entries,
                   'audit': {'candidates': len(candidates) + (len(prepared_ids) if retry_rejected else 0), 'prepared': len(self.entries), 'rejected': len(self.rejected), 'excluded': len(self.excluded)}}
         write(self.out / 'audit/candidates.json', report)
-        write(self.out / 'audit/preparation.json', {'rejected': self.rejected, 'excluded': self.excluded, 'requirements': self.requirements, 'assets': self.assets, 'missingReactions': self.missing_reactions, 'voiceFallbacks': self.voice_fallbacks, 'missingSkinPortraits': self.missing_skin_portraits})
+        write(self.out / 'audit/preparation.json', {'rejected': self.rejected, 'excluded': self.excluded, 'requirements': self.requirements, 'assets': self.assets, 'missingReactions': self.missing_reactions, 'voiceFallbacks': self.voice_fallbacks, 'missingVoices': self.missing_voices, 'missingAudio': self.missing_audio, 'missingSkinPortraits': self.missing_skin_portraits})
         write(self.out / 'audit/audio-identities.json',self.audio_identities)
         # Do not replace the public catalog: only the verifier can admit candidates.
         print('PREPARED', report['audit'], '->', self.out, flush=True)
@@ -685,5 +748,6 @@ if __name__ == '__main__':
     ap.add_argument('--source-recovery', type=Path, help='Verified source recovery report; re-evaluate previously excluded episodes')
     ap.add_argument('--runtime-resources', type=Path, help='Private particle exporter output, checked by validate-runtime-effects.mjs')
     ap.add_argument('--retry-rejected', action='store_true', help='Retain prior prepared entries and retry rejections; inputs must be the SAME snapshot')
+    ap.add_argument('--allow-unvoiced', action='store_true', help='Include zh-CN episodes even when voices or optional BGM/SFX clips are absent locally')
     args = ap.parse_args()
     Builder(args).run(args.limit, args.retry_rejected)

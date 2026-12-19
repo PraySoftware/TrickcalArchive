@@ -1,6 +1,7 @@
 import {assetURL,rebaseAssetData} from '../engine/asset-mount.ts';
 import {Assets, Container, Sprite, Texture, Rectangle, type IDestroyOptions} from 'pixi.js';
 import {Spine} from '@esotericsoftware/spine-pixi';
+import {useAtlasDimensions} from '../actors/atlas-size.ts';
 import type {ActorAsset} from '../actors/ActorLayer.ts';
 import {evaluateUnityCurve,evaluateUnityMinMaxGradient,packRgb,particleRng,type UnityColor,type UnityCurveKey,type UnityGradient,type UnityMinMaxCurve,type UnityMinMaxGradient} from './unity-particle/math.ts';
 export {evaluateUnityCurve,type UnityCurveKey,type UnityMinMaxCurve} from './unity-particle/math.ts';
@@ -53,6 +54,7 @@ export function resolveEmoticonCues(event:Event,table:Record<string,EmoticonRow>
 
 async function createSpine(asset:ActorAsset,cue:EmoticonCue):Promise<EmoticonPlayback>{
   await Assets.load([asset.skeletonUrl,asset.atlasUrl]);
+  useAtlasDimensions(Assets.get(asset.atlasUrl));
   const spine=Spine.from(asset.skeletonUrl,asset.atlasUrl,{autoUpdate:false});
   const animation=spine.skeleton.data.findAnimation(cue.animation);
   if(!animation){spine.destroy({children:true,texture:false,baseTexture:false});throw new Error('Spine animation not found: '+cue.animation);}

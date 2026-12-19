@@ -27,16 +27,35 @@ export interface TmpVertexGradient {
 export interface TmpTextBoxOptions extends Omit<TmpTextOptions,'width'|'fontSize'> {materialKey?:string;material?:TmpMaterial;vertexGradient?:TmpVertexGradient}
 interface IndexedFont {record:TmpFontRecord;characters:Map<number,TmpCharacter>;glyphs:Map<number,TmpGlyph>;pairs:Map<string,Pair>}
 
+const INDEXED_FONT_CACHE = new WeakMap<TmpFontRecord, IndexedFont>();
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+
+function indexFontRecord(record: TmpFontRecord): IndexedFont {
+  let cached = INDEXED_FONT_CACHE.get(record);
+  if (!cached) {
+    cached = {
+      record,
+      characters: new Map(record.data.m_CharacterTable.map(c => [c.m_Unicode, c])),
+      glyphs: new Map(record.data.m_GlyphTable.map(g => [g.m_Index, g])),
+      pairs: new Map(
+        (record.data.m_FontFeatureTable?.m_GlyphPairAdjustmentRecords ?? []).map(p => [
+          `${p.m_FirstAdjustmentRecord.m_GlyphIndex}:${p.m_SecondAdjustmentRecord.m_GlyphIndex}`,
+          p,
+        ]),
+      ),
+    };
+    INDEXED_FONT_CACHE.set(record, cached);
+  }
+  return cached;
+}
+
 /** All metrics come from the shipped TMP tables. No canvas measurement or browser font fallback. */
 export class TmpFontLibrary {
   readonly source:TmpFontFile;
   readonly fonts=new Map<string,IndexedFont>();
   constructor(source:TmpFontFile|TmpFontRecord){
     this.source='fonts' in source?source:{fonts:{[source.data.m_Name??'SystemFontOthers']:source}};
-    for(const [name,record] of Object.entries(this.source.fonts))this.fonts.set(name,{record,
-      characters:new Map(record.data.m_CharacterTable.map(c=>[c.m_Unicode,c])),
-      glyphs:new Map(record.data.m_GlyphTable.map(g=>[g.m_Index,g])),
-      pairs:new Map((record.data.m_FontFeatureTable?.m_GlyphPairAdjustmentRecords??[]).map(p=>[`${p.m_FirstAdjustmentRecord.m_GlyphIndex}:${p.m_SecondAdjustmentRecord.m_GlyphIndex}`,p]))});
+    for(const [name,record] of Object.entries(this.source.fonts))this.fonts.set(name,indexFontRecord(record));
     if(!this.fonts.size)throw new Error('TMP font data contains no fonts');
   }
   get defaultFont(){return this.fonts.has('SystemFontOthers')?'SystemFontOthers':this.fonts.keys().next().value!;}
@@ -93,7 +112,7 @@ export function layoutTmpText(source:TmpFontLibrary|TmpFontFile|TmpFontRecord,ra
   if(!options.fallbackOrder&&!library.source.fallbackOrder)diagnose({code:'fallback-chain-unverified',message:'Fallback order is an explicit web policy; serialized TMP fallback tables are empty.'});
   for(const match of raw.matchAll(/<\/?([\w-]+)[^>]*>/g))if(!['color','size','b','i','u','s','alpha','align','indent','br'].includes(match[1].toLowerCase()))diagnose({code:'unsupported-rich-text',message:'Unsupported TMP rich text tag: '+match[1]});
   const paragraphs:Token[][]=[[]];let graphemeCount=0;
-  for(const span of parseText(raw,options.fontSize))for(const {segment} of new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(span.text)){
+  for(const span of parseText(raw,options.fontSize))for(const {segment} of GRAPHEME_SEGMENTER.segment(span.text)){
     if(segment==='\n'||segment==='\r\n'){paragraphs.push([]);continue;}
     const index=graphemeCount++;
     for(const char of segment){
@@ -107,13 +126,23 @@ export function layoutTmpText(source:TmpFontLibrary|TmpFontFile|TmpFontRecord,ra
     }
   }
   const kerning=options.kerning!==false,width=Math.max(1,options.width),wrapped:Token[][]=[];
+  const charSpacing=options.characterSpacing??0;
   const lineWidth=(line:Token[])=>line.reduce((sum,_,i)=>sum+tokenAdvance(library,line,i,kerning),0)-
-    (line.length?(options.characterSpacing??0)*options.fontSize*line.at(-1)!.span.scale*.01:0);
+    (line.length?charSpacing*options.fontSize*line.at(-1)!.span.scale*.01:0);
+  const rawAdvanceSum=(line:Token[])=>line.reduce((sum,_,i)=>sum+tokenAdvance(library,line,i,kerning),0);
   for(const paragraph of paragraphs){
     let line:Token[]=[];
+    let rawSum=0;
     for(const token of paragraph){
-      const trial=[...line,token];
-      if(line.length&&token.graphemeIndex!==line.at(-1)!.graphemeIndex&&lineWidth(trial)>width+1e-7){
+      const prev=line.length?line[line.length-1]:undefined;
+      const pair=prev?pairFor(library,prev,token,kerning):undefined;
+      const kernDelta=pair
+        ?(pair.m_FirstAdjustmentRecord.m_GlyphValueRecord.m_XAdvance??0)*prev!.scale+
+          (pair.m_SecondAdjustmentRecord.m_GlyphValueRecord.m_XAdvance??0)*token.scale
+        :0;
+      const nextRawSum=rawSum+kernDelta+token.advance;
+      const trialWidth=nextRawSum-charSpacing*options.fontSize*token.span.scale*.01;
+      if(line.length&&token.graphemeIndex!==prev!.graphemeIndex&&trialWidth>width+1e-7){
         // CJK line-leading punctuation moves with its preceding character. Letting
         // it hang outside the box can keep a whole final sentence on one long line.
         let split=line.length;
@@ -121,10 +150,23 @@ export function layoutTmpText(source:TmpFontLibrary|TmpFontFile|TmpFontRecord,ra
           while(split>0&&closing.test(line[split-1].text))split--;
           if(split>0)split--;
         }
-        if(split>0){wrapped.push(line.slice(0,split));line=line.slice(split);}
-        else if(!closing.test(token.text)){wrapped.push(line);line=[];}
+        if(split>0){
+          wrapped.push(line.slice(0,split));
+          line=line.slice(split);
+          line.push(token);
+          rawSum=rawAdvanceSum(line);
+        }else if(!closing.test(token.text)){
+          wrapped.push(line);
+          line=[token];
+          rawSum=token.advance;
+        }else{
+          line.push(token);
+          rawSum=nextRawSum;
+        }
+      }else{
+        line.push(token);
+        rawSum=nextRawSum;
       }
-      line.push(token);
     }
     wrapped.push(line);
   }
@@ -250,12 +292,18 @@ class TmpSdfShader extends Shader {
   update(){this.uniforms.uWorldAlpha=this.alpha;}
 }
 
+const tmpProgramCache:Partial<Record<1|2,Program>>={};
+
 class TmpGlyphMesh extends Mesh<TmpSdfShader> {
   private contextVersion=0;
   override _render(renderer:Renderer){
     const version=renderer.context.webGLVersion===2?2:1;
     if(version===1)renderer.gl.getExtension('OES_standard_derivatives');
-    if(this.contextVersion!==version){const source=tmpShaderSources(version);this.shader.program=Program.from(source.vertex,source.fragment);this.contextVersion=version;}
+    if(this.contextVersion!==version){
+      let program=tmpProgramCache[version];
+      if(!program){const source=tmpShaderSources(version);program=Program.from(source.vertex,source.fragment);tmpProgramCache[version]=program;}
+      this.shader.program=program;this.contextVersion=version;
+    }
     super._render(renderer);
   }
 }

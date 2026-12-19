@@ -11,7 +11,12 @@ def identify_movie(research_root, key):
     relative = Path('source/device/AssetBundles/Android/Movies/Dialogue') / (key + '.mp4')
     path = (root / relative).resolve()
     if root not in path.parents or not path.is_file():
-        raise ValueError('Missing exact native Dialogue movie: ' + key)
+        exported = sorted((root / 'assets/video').rglob(f'{key}__*.mp4')) if (root / 'assets/video').is_dir() else []
+        if len(exported) == 1 and exported[0].is_file():
+            path = exported[0].resolve()
+            relative = path.relative_to(root)
+        else:
+            raise ValueError('Missing exact native Dialogue movie: ' + key)
     content = path.read_bytes()
     if len(content) < 12 or content[4:8] != b'ftyp':
         raise ValueError('Invalid MP4 container: ' + key)

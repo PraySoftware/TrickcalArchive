@@ -307,6 +307,52 @@ test("Flip and Roll preserve import scale, while Appear and Disappear fade", () 
   c.timeline.tick(1);
   assert.equal(c.node.alpha, 0);
 });
+test("a delayed Appear supersedes the instantaneous Disappear in prologue event 320", () => {
+  for (const reverse of [false, true]) {
+    const { timeline, node } = harness({});
+    const channels = [{ key: "Disappear", duration: -1 }, { key: "Appear", delay: 0.45 }];
+    // Other episodes place the later fade in the lower-numbered channel.
+    timeline.start(1, reverse ? channels.reverse() : channels);
+    assert.equal(node.alpha, 0);
+    timeline.tick(0.44);
+    assert.equal(node.alpha, 0);
+    timeline.tick(0.51);
+    assert.ok(Math.abs(node.alpha - 0.75) < 1e-8);
+    timeline.tick(0.62);
+    assert.equal(node.alpha, 1);
+    timeline.tick(4);
+    assert.equal(node.alpha, 1);
+  }
+});
+
+test("later hides and same-time writes respect source order without resetting concurrent motion", () => {
+  const { timeline, node } = harness({ slide: [row(1, ["100"], { Duration: 2 })] });
+  node.alpha = 0.8;
+  timeline.start(1, [
+    { key: "Disappear", delay: 1, duration: 0.5 },
+    { key: "Disappear", duration: -1 },
+    { key: "Appear", duration: -1 },
+    { key: "slide" },
+  ]);
+  assert.equal(node.alpha, 0.8);
+  timeline.tick(1.5);
+  assert.equal(node.alpha, 0);
+  assert.equal(node.x, 85);
+  timeline.tick(0.5);
+  assert.equal(node.alpha, 0);
+  assert.equal(node.x, 110);
+});
+
+test("a delayed custom opacity tween starts from the current opacity across channels", () => {
+  const { timeline, node } = harness({ fade: [row(13, ["100"])] });
+  timeline.start(1, [{ key: "Disappear", duration: -1 }, { key: "fade", delay: 0.5 }]);
+  timeline.tick(0.5);
+  assert.equal(node.alpha, 0);
+  timeline.tick(0.5);
+  assert.equal(node.alpha, 0.5);
+  timeline.tick(0.5);
+  assert.equal(node.alpha, 1);
+});
 test("Find performs its two discontinuous source callbacks and finishes centered", () => {
   const a = harness({});
   a.timeline.start(0, [{ key: "Find" }]);

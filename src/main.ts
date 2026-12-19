@@ -2,7 +2,9 @@ import './compat.ts';
 import {assetURL,rebaseAssetData} from './engine/asset-mount.ts';
 import {launchOptions} from './engine/launch-options.ts';
 import {Application} from 'pixi.js';
-import {StoryPlayer,buildEpisode,type ChapterData} from './engine/story.ts';
+import {StoryPlayer,buildEpisode,eventPath,type ChapterData,type StorySnapshot} from './engine/story.ts';
+import {progressEndUid,dialogueProgress} from './engine/progress.ts';
+import {clearEpisodeBookmark,isCompletedProgress,markEpisodeCompleted,recordRecentEpisode,saveEpisodeBookmark} from './engine/bookmarks.ts';
 import {AudioDirector} from './engine/audio.ts';
 import {dialogueVoiceKey} from './engine/dialogue-voice.ts';
 import {nativeChannelGains} from './engine/audio-mix.ts';
@@ -68,7 +70,7 @@ let costumeChangeRevision=0;
 const uiSounds:{key:string;phase?:string}[]=[];
 let historyDiagnostics:{kind:string;uid:number;sender:number}[]=[];
 let data:ChapterData,manifest:GameManifest,layout:UILayout,texts:Record<string,string>,catalog:Catalog;
-let moveTable:Record<string,MoveRow[]>,tmpFonts:TmpFontFile,popupData:PopupData;
+let moveTable:Record<string,MoveRow[]>,bubbleTable:Record<string,[number,number]>|undefined,tmpFonts:TmpFontFile,popupData:PopupData;
 let emoticonTable:Record<string,EmoticonRow>,effectTable:Record<string,EffectRow>;
 let transitionData:TransitionData;
 let interactionData:InteractionData;
@@ -82,6 +84,7 @@ let branchController:BranchControllerFile;
 let popupChrome:PopupChromeFile;
 let popupParticles:PopupParticleDefinition;
 let episodeId=Number(params.get('episode'))||101001001;
+let progressUnsubscribe:(()=>void)|undefined;
 let loading=false,manualClock=params.has('manual'),initialEvent=true,speed=1,changeSpeed=1,automaticChoice=false;
 let stageTransport:ReturnType<typeof installStageMonitor>|undefined;
 const languages=new LanguageSettings((()=>{try{return localStorage.getItem(LANGUAGE_STORAGE_KEY);}catch{return null;}})());
@@ -233,7 +236,7 @@ function popupAction(name:PopupAction,value?:unknown){
   else if(name==='costume')void changeCostume(value as Parameters<typeof changeCostume>[0]);
   else if(name==='costumeReload')void loadCurrentCostumes();
   else if(name==='skip'){const movie=movieSkipRequest;movieSkipRequest=undefined;closePopup();scene.controls.setMenuOpen(false);scene.setBlocked(false);if(movie)movie.scene.movie.resolveSkip(movie.token,true);else player.end();}
-  else if(name==='restart'){closePopup();void loadEpisode(episodeId).catch(fail);}
+  else if(name==='restart'){closePopup();clearEpisodeBookmark(episodeId);void loadEpisode(episodeId).catch(fail);}
   else if(name==='next'){const next=nextEpisode();if(next){closePopup();void loadEpisode(next.uid).catch(fail);}}
 }
 function action(name:string,value?:unknown){
@@ -260,15 +263,18 @@ async function loadEpisode(uid:number){
     if(scene)await loadingScreen.randomizeHero();
     await prepareEpisode(uid);episodeId=uid;
     loadingScreen.update(.92,'scene');
-    popups?.destroy({children:true});scene?.destroy();player=new StoryPlayer(buildEpisode(data,uid,texts,chapter.episodes.find(e=>e.uid===uid)?.title));player.setSpeed(speed);player.setAutoDelay(changeSpeed);
-    scene=new StoryScene({app,manifest,layout,player,onAction:action,playerName:params.get('name')||'教主',moveTable,tmpFonts:storyFonts,emoticonTable,effectTable,transitionData,interactionData,titleAnimation,clearTextAnimation,infoAnimation,mindRevertAnimation,mindEffects,costumes,episodeOrder:chapter.episodes.findIndex(e=>e.uid===uid)+1,onUISound:playUISound,affinityLevel:previewAffinityLevel(params.get('affinity')),reactionLevel:Number(params.get('reaction'))||1});
+    popups?.destroy({children:true});progressUnsubscribe?.();progressUnsubscribe=undefined;scene?.destroy();player=new StoryPlayer(buildEpisode(data,uid,texts,chapter.episodes.find(e=>e.uid===uid)?.title));player.setSpeed(speed);player.setAutoDelay(changeSpeed);
+    const epMeta=chapter.episodes.find(e=>e.uid===uid);
+    scene=new StoryScene({app,manifest,layout,player,onAction:action,playerName:params.get('name')||'教主',moveTable,bubbleTable,tmpFonts:storyFonts,emoticonTable,effectTable,transitionData,interactionData,titleAnimation,clearTextAnimation,infoAnimation,mindRevertAnimation,mindEffects,costumes,episodeOrder:epMeta?.order??(chapter.episodes.findIndex(e=>e.uid===uid)+1),onUISound:playUISound,affinityLevel:previewAffinityLevel(params.get('affinity')),reactionLevel:Number(params.get('reaction'))||1});
     scene.audio.pause();scene.setBlocked(true);app.stage.addChild(loadingScreen.root);
     const [initVoice,initFallback]=voiceSourceMaps(languages.value.voice);
     scene.setVoiceSources(initVoice,false,initFallback);
     const viewport=canvasViewport(app.screen.width,app.screen.height);
     popups=new StoryPopupLayer({data:popupData,manifest,sourceLayout:layout,width:viewport.width,height:viewport.height,onAction:popupAction,onSound:playUISound,popupAnimations,branchController,chrome:popupChrome,particles:popupParticles,screenHeight:app.renderer.height});
     await scene.load();scene.root.addChild(popups);applyAudioVolumes();
-    const eventUid=initialEvent?startupEvent(params,player.episode.events):undefined;
+    const isInitialLoad=initialEvent;
+    const eventUid=isInitialLoad?startupEvent(params,player.episode.events):undefined;
+    const isResume=isInitialLoad&&params.get('resume')==='1'&&eventUid!==undefined;
     let startRoute:ReturnType<typeof monitorRoute>;
     if(eventUid!==undefined&&params.get('editorRoute')==='1'){
       let path=await fetchJSON<MonitorRouteEntry[]>('/data/editor-start-route.json');
@@ -282,9 +288,56 @@ async function loadEpisode(uid:number){
     }
     initialEvent=false;
     if(startRoute)scene.prepareMonitorSeek(startRoute);
-    if(eventUid!==undefined)player.seek(eventUid,startRoute?.prior.at(-1)?.event.Uid);
+    if(eventUid!==undefined){
+      if(isResume&&!startRoute)player.resume(eventUid);
+      else player.seek(eventUid,startRoute?.prior.at(-1)?.event.Uid);
+    }
     await scene.whenReady();
     if(startRoute)scene.audio.seekMonitor(0,startRoute.musicBase);
+    if(!stageOrigin&&!manualClock){
+      recordRecentEpisode(uid);
+      const notifyParent=(payload:Record<string,unknown>)=>{try{if(window.parent&&window.parent!==window)window.parent.postMessage(payload,location.origin);}catch{/* Ignore cross-origin embedder. */}};
+      if(!isInitialLoad)notifyParent({type:'trickcal-episode-change',episodeUid:uid});
+      const endUid=progressEndUid(player.episode.events);
+      const startUid=Math.min(...Object.keys(player.episode.events).map(Number));
+      const isDialogueEvent=(snap:StorySnapshot)=>Boolean(snap.event&&snap.event.TextType!==5&&snap.event.TextType!==6&&(snap.plainText.trim()||snap.choices.length>0));
+      const initialSnap=player.snapshot();
+      let lastTrackedEpoch=initialSnap.epoch;
+      let dialogueSteps=isDialogueEvent(initialSnap)?1:0;
+      let completedRecorded=false;
+      const trackProgress=(snap:StorySnapshot)=>{
+        if(snap.phase==='ended'){
+          if(!completedRecorded){
+            completedRecorded=true;
+            markEpisodeCompleted(uid);
+            notifyParent({type:'trickcal-episode-state',episodeUid:uid,completed:true});
+          }
+          return;
+        }
+        if(!snap.event||snap.epoch===lastTrackedEpoch)return;
+        lastTrackedEpoch=snap.epoch;
+        const e=snap.event;
+        const progress=dialogueProgress(e.Uid,endUid);
+        const transition=Number(e.Transition??0);
+        if(isCompletedProgress(progress)||transition===17||transition===18){
+          if(!completedRecorded){
+            completedRecorded=true;
+            markEpisodeCompleted(uid);
+            notifyParent({type:'trickcal-episode-state',episodeUid:uid,completed:true});
+          }
+          return;
+        }
+        if(isDialogueEvent(snap))dialogueSteps++;
+        if(dialogueSteps<2||e.Uid===startUid)return;
+        if(!eventPath(player.episode,e.Uid).length)return;
+        const nameKey=manifest.historyPortraits?.units[String(e.Sender)]?.nameKey;
+        const speaker=e.SenderName==='Player'?(params.get('name')||'教主'):(texts[String(e.SenderName)]??texts[String(nameKey)]??manifest.characters[String(e.Sender)]?.displayName??'');
+        const snippet=snap.plainText.replace(/\s+/g,' ').trim().slice(0,40);
+        saveEpisodeBookmark(uid,{eventUid:e.Uid,progress,...(snippet?{snippet}:{}),...(speaker?{speaker}:{})});
+        notifyParent({type:'trickcal-episode-state',episodeUid:uid,completed:false});
+      };
+      progressUnsubscribe=player.subscribe(trackProgress);
+    }
     loadingScreen.update(.98,'scene');await loadingScreen.finish();
     scene.setBlocked(false);if(!stageOrigin)scene.audio.resume();
     status.hidden=true;
@@ -292,7 +345,7 @@ async function loadEpisode(uid:number){
   }finally{loading=false;}
 }
 async function boot(){
-  app=new Application({backgroundColor:0x94df8d,resizeTo:host,resolution:window.devicePixelRatio||1,autoDensity:true,antialias:true});host.prepend(app.view as HTMLCanvasElement);
+  app=new Application({backgroundColor:0x94df8d,resizeTo:host,resolution:Math.min(window.devicePixelRatio||1,2),autoDensity:true,antialias:true});host.prepend(app.view as HTMLCanvasElement);
   loadingScreen=new LoadingScreen(app,host,()=>{void retryOperation?.().catch(fail);});loadingScreen.begin(languages.value.ui);
   Object.assign(window,{storyLoading:{snapshot:()=>loadingScreen.snapshot(),geometry:()=>loadingScreen.geometry(),selectHero:(uid?:number)=>loadingScreen.randomizeHero(uid),get preparedFiles(){return [...preparedFiles];}}});
   app.ticker.add(()=>{const dt=Math.min(.1,app.ticker.deltaMS/1000);loadingScreen.tick(dt);if(!loading&&!loadingScreen.root.visible&&!manualClock){scene?.tick(dt);scene?.tickUI(dt);scene?.controls.tick(dt);popups?.tick(dt);}});
@@ -303,8 +356,8 @@ async function boot(){
 async function bootData(){
   loadingScreen.begin(languages.value.ui);loadingScreen.update(0,'configuration');
   const preparedCatalog=fetchJSON<Catalog>(launch.catalog);
-  [data,manifest,layout,texts,catalog,moveTable,tmpFonts,popupData,emoticonTable,effectTable,transitionData,interactionData]=await Promise.all([
-    preparedCatalog.then(c=>fetchJSON<ChapterData>('/data/chapters/'+replayChapter(c,episodeId).uid+'.json')),fetchJSON<GameManifest>(launch.manifest),fetchJSON<UILayout>('/data/ui-layout.json'),fetchJSON<Record<string,string>>('/data/locales/zh-CN.json'),preparedCatalog,fetchJSON<Record<string,MoveRow[]>>('/data/tables/DialogueCharacterMove.json'),fetchJSON<TmpFontFile>('/data/fonts.json'),fetchJSON<PopupData>('/data/popups.json'),fetchJSON<Record<string,EmoticonRow>>('/data/tables/DialogueEmoticon.json'),fetchJSON<Record<string,EffectRow>>('/data/tables/DialogueEffect.json'),fetchJSON<TransitionData>('/data/transitions.json'),fetchJSON<InteractionData>('/data/interactions.json')]);
+  [data,manifest,layout,texts,catalog,moveTable,bubbleTable,tmpFonts,popupData,emoticonTable,effectTable,transitionData,interactionData]=await Promise.all([
+    preparedCatalog.then(c=>fetchJSON<ChapterData>('/data/chapters/'+replayChapter(c,episodeId).uid+'.json')),fetchJSON<GameManifest>(launch.manifest),fetchJSON<UILayout>('/data/ui-layout.json'),fetchJSON<Record<string,string>>('/data/locales/zh-CN.json'),preparedCatalog,fetchJSON<Record<string,MoveRow[]>>('/data/tables/DialogueCharacterMove.json'),fetchJSON<Record<string,[number,number]>>('/data/tables/DialogueBubble.json').catch(()=>undefined),fetchJSON<TmpFontFile>('/data/fonts.json'),fetchJSON<PopupData>('/data/popups.json'),fetchJSON<Record<string,EmoticonRow>>('/data/tables/DialogueEmoticon.json'),fetchJSON<Record<string,EffectRow>>('/data/tables/DialogueEffect.json'),fetchJSON<TransitionData>('/data/transitions.json'),fetchJSON<InteractionData>('/data/interactions.json')]);
   const builtinFonts=await fetchJSON<TmpFontFile>('/data/builtin-fonts.json');
   tmpFonts={...tmpFonts,fonts:{...tmpFonts.fonts,...builtinFonts.fonts},textMaterials:{...tmpFonts.textMaterials,...builtinFonts.textMaterials},fallbackOrder:builtinFonts.fallbackOrder,fontAliases:builtinFonts.fontAliases,materialNameAliases:builtinFonts.materialNameAliases,materialFallbackKey:builtinFonts.materialFallbackKey};
   localeCache.set('zh-CN',Promise.resolve(texts));
@@ -331,10 +384,15 @@ async function bootData(){
   popupChrome=await fetchJSON<PopupChromeFile>('/data/ui-popup-chrome.json');
   popupParticles=await fetchJSON<PopupParticleDefinition>('/data/filters/PopupCommonEffect.runtime.json');
   await Promise.all([['ONE Mobile POP',manifest.fonts.regularUrl],['KN Bobohei',manifest.fonts.cjkUrl],['DFP-Pop1-W9',manifest.fonts.japaneseUrl]].map(async([family,url])=>{const face=await new FontFace(family,`url("${url}")`).load();document.fonts.add(face);}));
-  (app.view as HTMLCanvasElement).addEventListener('pointerdown',()=>{uiAudio.unlock();scene?.audio.unlock();},{capture:true});
+  const recoverAudio=(forceRestartLoop=false)=>{uiAudio?.recoverPlayback({forceRestartLoop});scene?.audio.recoverPlayback({forceRestartLoop});};
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')recoverAudio(true);});
+  window.addEventListener('focus',()=>recoverAudio(false));
+  window.addEventListener('pageshow',()=>recoverAudio(true));
+  navigator.mediaDevices?.addEventListener?.('devicechange',()=>recoverAudio(true));
+  (app.view as HTMLCanvasElement).addEventListener('pointerdown',()=>{uiAudio.unlock();scene?.audio.unlock();recoverAudio(false);},{capture:true});
   document.addEventListener('keydown',e=>{
     if(loading||loadingScreen.root.visible)return;
-    uiAudio.unlock();scene?.audio.unlock();
+    uiAudio.unlock();scene?.audio.unlock();recoverAudio(false);
     if(e.code==='Escape'){if(popups?.isOpen())popups.requestEscape();else scene.action('menu',!scene.controls.isMenuOpen());return;}
     if(popups?.isOpen())return;
     if(['Space','Enter','ArrowRight'].includes(e.code)){e.preventDefault();if(!scene.controls.isMenuOpen())player.advance();}

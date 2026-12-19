@@ -1,4 +1,5 @@
 import {Assets,Container,Sprite,Texture,Rectangle,type Application} from 'pixi.js';
+import {useAtlasDimensions} from '../actors/atlas-size.ts';
 import {Spine} from '@esotericsoftware/spine-pixi';
 import {PrefabView,type UILayout,type UISprite} from './prefab.ts';
 import {PrefabAnimation,animationDataFromLayout,type PrefabClip} from '../render/prefab-animation.ts';
@@ -73,6 +74,7 @@ export class LoadingScreen {
   if(!this.data||!this.view)return;
   const hero=selectLoadingHero(this.data.heroes,uid),{skeletonUrl,atlasUrl}=hero.actor;
   this.update(this.value,'configuration',[skeletonUrl]);await Assets.load([skeletonUrl,atlasUrl]);
+  useAtlasDimensions(Assets.get(atlasUrl));
   const spine=Spine.from(skeletonUrl,atlasUrl,{autoUpdate:false});
   applyLoadingSkin(spine.skeleton,hero);
   const animations=spine.skeleton.data.animations;

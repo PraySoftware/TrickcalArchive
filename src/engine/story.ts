@@ -1,3 +1,4 @@
+import {dialogueParts} from './dialogue-markup.ts';
 import {TextPresentation,textPresentationTiming,type TextPresentationState,type RetiringPresentation} from './text-presentation.ts';
 import {getTextMotion,textMotionTiming} from './text-motion.ts';
 import {AutoAdvanceClock} from './auto-advance.ts';
@@ -37,10 +38,13 @@ export interface StorySnapshot {
 }
 
 export function plainText(text:string):string {
-  return text.replace(/\\r\\n|\\n/g,'\n').replace(/\\t/g,'\t').replace(/<br\s*\/?\s*>/gi,'\n').replace(/<[^>]+>/g,'');
+  let plain='';
+  for(const part of dialogueParts(text))if(typeof part==='string')plain+=part;
+  return plain;
 }
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 export function graphemes(text:string):string[] {
-  return [...new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(text)].map(x=>x.segment);
+  return [...GRAPHEME_SEGMENTER.segment(text)].map(x=>x.segment);
 }
 export function buildEpisode(chapter:ChapterData,uid:number,texts:Record<string,string>,title=''):StoryEpisode {
   const ep=chapter.episodes[String(uid)];
@@ -72,10 +76,16 @@ export function inheritedState(episode:StoryEpisode,uid:number):DialogueEvent{
 
 export function inheritPresentation(event:DialogueEvent,previous?:DialogueEvent):DialogueEvent{
   const background=[...(previous?.BG??['Black_black_black',null])];
+  const prevTypes=Array.isArray(previous?.BGType)?previous!.BGType:[0,0];
+  const bgType=[Number(prevTypes[0]??0),Number(prevTypes[1]??0)];
+  const rawTypes=Array.isArray(event.BGType)?event.BGType:[];
   for(const [index,value] of (Array.isArray(event.BG)?event.BG:[]).entries()){
-    if(typeof value==='string'&&value)background[index]=value;
+    if(typeof value==='string'&&value){
+      background[index]=value;
+      bgType[index]=Number(rawTypes[index]??0);
+    }
   }
-  return {...event,BG:background,BGM:event.BGM||previous?.BGM||''};
+  return {...event,BG:background,BGType:bgType,BGM:event.BGM||previous?.BGM||''};
 }
 
 export class StoryPlayer {
@@ -146,6 +156,23 @@ export class StoryPlayer {
   seek(uid:number,from?:number){
     if(!this.episode.events[String(uid)])throw new Error(`事件 ${uid} 不存在`);
     this.history=[];this.recorded.clear();this.enter(uid,true,from===undefined?undefined:this.episode.events[String(from)]);
+  }
+  /** Resume mid-episode playback while restoring prior dialogue history along the valid path. */
+  resume(uid:number){
+    if(!this.episode.events[String(uid)])throw new Error(`事件 ${uid} 不存在`);
+    const prior=eventPath(this.episode,uid).slice(0,-1);
+    const history:HistoryEntry[]=[];
+    const recorded=new Set<number>();
+    for(const event of prior){
+      const text=event.TextIndex?(this.episode.texts[event.TextIndex]??''):'';
+      if(plainText(text)&&!recorded.has(event.Uid)){
+        history.push({uid:event.Uid,text,sender:event.SenderName??''});
+        recorded.add(event.Uid);
+      }
+    }
+    this.history=history;
+    this.recorded=recorded;
+    this.enter(uid,true,prior.at(-1));
   }
   rewind(uid?:number){
     const index=this.history.findLastIndex(h=>(uid===undefined?h.uid!==this.event?.Uid:h.uid===uid)&&canSeekHistory(this.episode.events[String(h.uid)]));
@@ -227,7 +254,7 @@ export class StoryPlayer {
   }
   private retireText(){
     const kind=this.presentation?.kind;
-    if(kind&&kind!=='title'&&kind!=='info'&&this.event){
+    if(kind&&kind!=='title'&&kind!=='info'&&this.event&&this.text){
       this.retiringPresentations.push({kind,phase:'outro',time:0,
         duration:kind==='normal'?textMotionTiming.normalOutro:kind==='clear'?textMotionTiming.clearOutro:kind==='anime'?textMotionTiming.animeOutro:textPresentationTiming.narrationOutro,
         eventUid:this.event.Uid,epoch:this.epoch,...(kind==='narration'?{}:{motion:kind==='anime'?'fade' as const:'bounce' as const})});
@@ -287,6 +314,7 @@ export class StoryPlayer {
   }
   private tickPresentation(dt:number,holdNavigation=false){
     const presentation=this.presentation!,event=this.event!;
+    const prevPhase=presentation.state.phase,prevTextPhase=this.phase,before=Math.floor(this.revealed);
     const step=presentation.tick(dt);
     if(presentation.kind==='title'||presentation.kind==='info'){
       const canArm=presentation.isComplete&&this.visualComplete&&this.effectsComplete&&this.elapsed>=this.voiceDuration;
@@ -306,7 +334,7 @@ export class StoryPlayer {
       const canArm=this.visualComplete&&this.effectsComplete&&this.elapsed>=this.voiceDuration&&(this.auto||force>0||empty);
       if(!holdNavigation&&this.advanceAutomatically(dt,waitingSeconds,canArm,delay))return;
     }
-    this.emit();
+    if(prevPhase==='intro'||presentation.state.phase!==prevPhase||this.phase!==prevTextPhase||Math.floor(this.revealed)!==before)this.emit();
   }
   end(){this.record();this.enter(0);}
 }

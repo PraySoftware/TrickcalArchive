@@ -145,5 +145,7 @@ test('WebAudioSfxPool decodes each prepared SFX once and replays with zero extra
   assert.equal(started[9].gain.gain.value,0.2,'live SFX volume updates active GainNodes');
   started[0].finish();
   audio.enter({BGM:'music'},1,()=>{});
-  assert.equal(fallbackCreates,1,'BGM still uses the streaming AudioPort factory');
+  await new Promise(r=>setTimeout(r,0));
+  assert.equal(fallbackCreates,0,'BGM also uses WebAudioSfxPool for gapless looping when available');
+  assert.equal(started.length,11,'BGM starts through WebAudioSfxPool');
 });

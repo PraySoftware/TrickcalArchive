@@ -203,6 +203,18 @@ export class MoveTimeline {
       if (job.group === group && job.started && job.active !== false) Object.assign(out, job.delta);
     return out;
   }
+  // Fade13 channels write one actor opacity. A completed Disappear must hold
+  // only until the next fade starts. Loops can append jobs out of time order.
+  private opacity(t: Timeline) {
+    let latest: Job | undefined;
+    for (const job of t.jobs) {
+      if (!job.started || job.active === false || job.delta.alpha === undefined) continue;
+      // With equal start times the later channel, then the later row, wins.
+      if (!latest || job.start > latest.start ||
+          (job.start === latest.start && job.group >= latest.group)) latest = job;
+    }
+    return latest?.delta.alpha ?? 1;
+  }
   private compose(t: Timeline) {
     const out = { ...t.base };
     for (const group of t.groups) {
@@ -214,8 +226,8 @@ export class MoveTimeline {
       out.ry += value.ry;
       out.sx *= value.sx;
       out.sy *= value.sy;
-      out.alpha *= value.alpha;
     }
+    out.alpha *= this.opacity(t);
     out.sx *= Math.cos(out.ry);
     out.sy *= Math.cos(out.rx);
     return out;
@@ -365,11 +377,13 @@ export class MoveTimeline {
       if (r.MoveType !== 7)
         change.sy = r.MoveType === 9 ? (v[1] ?? 1) : (v[0] ?? 1);
     }
-    if (r.MoveType === 13)
+    if (r.MoveType === 13) {
+      now.alpha = this.opacity(t);
       change.alpha = Math.max(
         0,
         Math.min(1, (v[0] ?? 0) / (this.options.opacityDivisor ?? 100)),
       );
+    }
     job.change = change;
     job.from = now;
   }

@@ -49,6 +49,16 @@ test('automatic advance waits for text completion and configured delay', () => {
   assert.equal(p.snapshot().event?.Uid,10);p.tick(.6);assert.equal(p.snapshot().event?.Uid,30);
 });
 
+test('typewriter counts literal angles and graphemes while ignoring nested TMP tags',()=>{
+  const ep=fixture();
+  ep.texts.a='<<color=#6EA00A>甲</color>的回复>\\n<color=orange><火星></color><br><b>🌳</b>';
+  const p=new StoryPlayer(ep);p.start();p.completeText();
+  const snapshot=p.snapshot();
+  assert.equal(snapshot.plainText,'<甲的回复>\n<火星>\n🌳');
+  assert.equal(snapshot.totalCharacters,13);
+  assert.equal(snapshot.visibleCharacters,snapshot.totalCharacters);
+});
+
 test('markup is not revealed as visible characters', () => {
   const ep=fixture();ep.texts.a='<color=#ff0000>红色</color><br>🌳';
   const p=new StoryPlayer(ep);p.start();p.completeText();

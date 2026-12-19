@@ -247,6 +247,7 @@ def main():
     parser.add_argument('--recovery', type=Path)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--include-combat', action='store_true', help='Export S1-used combat prefab definitions for explicit native-projection validation')
+    parser.add_argument('--all-combat', action='store_true', help='Export combat prefab definitions used across all chapters')
     parser.add_argument('--only', action='append', help='Export selected exact resource names')
     args = parser.parse_args()
     recovery = args.recovery or args.research / 'reports/main_story_recovery/s1/recovery.json'
@@ -265,12 +266,12 @@ def main():
                 for filter_name in event.get('Filter', []):
                     if filter_name:
                         filter_names[filter_name.lower()] = filter_name
-                if episode_uid in recovered_episodes:
+                if args.all_combat or episode_uid in recovered_episodes:
                     for uid in event.get('EffectUid', []):
                         effect = table.get(str(uid), {})
                         if effect.get('EffectResourceType') == 2:
                             combat_names.add(effect['EffectType'])
-    if args.include_combat:
+    if args.include_combat or args.all_combat:
         sources += [dict(source='source/device/AssetBundles/Android/prefab/prefabeffectunit/' + name.lower(), native=True, name=name) for name in sorted(combat_names)]
     for row in sources:
         source = row['source']

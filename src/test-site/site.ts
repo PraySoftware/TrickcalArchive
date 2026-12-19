@@ -9,12 +9,23 @@ import {
   type TextLanguage,
 } from '../engine/languages.ts';
 import {
+  clearEpisodeBookmark,
+  clearRecentEpisodes,
+  formatBookmarkPercent,
+  getEpisodeBookmark,
+  readBookmarks,
+  readRecentEpisodes,
+  readWatchedEpisodes,
+  recordRecentEpisode,
+  type EpisodeBookmark,
+} from '../engine/bookmarks.ts';
+import {
   adjacentEpisodes,
   browserPreferences,
   buildDirectoryModel,
+  categoryDisplayTitle,
   episodeSecondaryTitle,
   episodeTitle,
-  matchesSearch,
   playerURL,
   sanitizeDisplayText,
   selectPlayback,
@@ -26,10 +37,8 @@ import {
   type SiteEpisode,
 } from './model.ts';
 
-const RECENT_STORAGE_KEY = 'trickcal.story-directory.recent.v1';
-const WATCHED_STORAGE_KEY = 'trickcal.story-directory.watched.v1';
 const STATE_STORAGE_KEY = 'trickcal.story-directory.view.v1';
-const MAX_RECENT = 6;
+const SEARCH_PAGE_SIZE = 80;
 
 const root = document.querySelector<HTMLDivElement>('#site')!;
 const base = import.meta.env.BASE_URL;
@@ -42,6 +51,7 @@ interface CopyPack {
   searchScopeAll: string;
   searchScopeCategory: string;
   searchSummary: (n: number, query: string) => string;
+  searchLoadMore: (remaining: number) => string;
   chapterFilter: string;
   chaptersHeading: string;
   charactersHeading: string;
@@ -50,8 +60,10 @@ interface CopyPack {
   totalBadge: (n: number) => string;
   watchedProgress: (done: number, total: number) => string;
   watchedTag: string;
+  inProgressTag: (pct: number) => string;
   playFromStart: string;
   continueEpisode: (n: number) => string;
+  continueEpisodeProgress: (n: number, pct: number) => string;
   recentHeading: string;
   clearRecent: string;
   chapterLabel: (n: number) => string;
@@ -72,6 +84,11 @@ interface CopyPack {
   voiceKorOnly: string;
   fail: string;
   retry: string;
+  resumeTitle: string;
+  resumeProgress: (pct: number) => string;
+  resumeContinue: string;
+  resumeRestart: string;
+  resumeCancel: string;
 }
 
 const copy: Record<TextLanguage, CopyPack> = {
@@ -83,6 +100,7 @@ const copy: Record<TextLanguage, CopyPack> = {
     searchScopeAll: '全部分类',
     searchScopeCategory: '当前分类',
     searchSummary: (n, q) => `搜索“${q}” · 共 ${n} 条结果`,
+    searchLoadMore: n => `显示更多结果（剩余 ${n} 条）`,
     chapterFilter: '筛选章节或角色…',
     chaptersHeading: '章节列表',
     charactersHeading: '使徒列表',
@@ -91,8 +109,10 @@ const copy: Record<TextLanguage, CopyPack> = {
     totalBadge: n => `共 ${n} 话`,
     watchedProgress: (done, total) => `已看 ${done} / ${total}`,
     watchedTag: '已看',
+    inProgressTag: pct => `观看至 ${pct}%`,
     playFromStart: '从第 1 话播放',
     continueEpisode: n => `继续第 ${n} 话`,
+    continueEpisodeProgress: (n, pct) => `续看第 ${n} 话 · ${pct}%`,
     recentHeading: '最近观看',
     clearRecent: '清空',
     chapterLabel: n => `第 ${n} 章`,
@@ -113,6 +133,11 @@ const copy: Record<TextLanguage, CopyPack> = {
     voiceKorOnly: '仅韩配',
     fail: '无法读取剧情目录，请检查部署资源。',
     retry: '重试',
+    resumeTitle: '继续上次进度？',
+    resumeProgress: pct => `上次观看至约 ${pct}%`,
+    resumeContinue: '继续观看',
+    resumeRestart: '从头观看',
+    resumeCancel: '取消',
   },
   'zh-TW': {
     title: '劇情目錄',
@@ -122,6 +147,7 @@ const copy: Record<TextLanguage, CopyPack> = {
     searchScopeAll: '全部分類',
     searchScopeCategory: '目前分類',
     searchSummary: (n, q) => `搜尋「${q}」 · 共 ${n} 筆結果`,
+    searchLoadMore: n => `顯示更多結果（剩餘 ${n} 筆）`,
     chapterFilter: '篩選章節或角色…',
     chaptersHeading: '章節列表',
     charactersHeading: '使徒列表',
@@ -130,8 +156,10 @@ const copy: Record<TextLanguage, CopyPack> = {
     totalBadge: n => `共 ${n} 話`,
     watchedProgress: (done, total) => `已看 ${done} / ${total}`,
     watchedTag: '已看',
+    inProgressTag: pct => `觀看至 ${pct}%`,
     playFromStart: '從第 1 話播放',
     continueEpisode: n => `繼續第 ${n} 話`,
+    continueEpisodeProgress: (n, pct) => `續看第 ${n} 話 · ${pct}%`,
     recentHeading: '最近觀看',
     clearRecent: '清空',
     chapterLabel: n => `第 ${n} 章`,
@@ -152,6 +180,11 @@ const copy: Record<TextLanguage, CopyPack> = {
     voiceKorOnly: '僅韓配',
     fail: '無法讀取劇情目錄，請檢查部署資源。',
     retry: '重試',
+    resumeTitle: '繼續上次進度？',
+    resumeProgress: pct => `上次觀看至約 ${pct}%`,
+    resumeContinue: '繼續觀看',
+    resumeRestart: '從頭觀看',
+    resumeCancel: '取消',
   },
   en: {
     title: 'Story Archive',
@@ -161,6 +194,7 @@ const copy: Record<TextLanguage, CopyPack> = {
     searchScopeAll: 'All categories',
     searchScopeCategory: 'This category',
     searchSummary: (n, q) => `${n} results for "${q}"`,
+    searchLoadMore: n => `Show more (${n} remaining)`,
     chapterFilter: 'Filter chapters or heroes…',
     chaptersHeading: 'Chapters',
     charactersHeading: 'Apostles',
@@ -169,8 +203,10 @@ const copy: Record<TextLanguage, CopyPack> = {
     totalBadge: n => `${n} episodes`,
     watchedProgress: (done, total) => `${done} / ${total} watched`,
     watchedTag: 'Watched',
+    inProgressTag: pct => `In progress · ${pct}%`,
     playFromStart: 'Play from Ep. 1',
     continueEpisode: n => `Continue Ep. ${n}`,
+    continueEpisodeProgress: (n, pct) => `Resume Ep. ${n} · ${pct}%`,
     recentHeading: 'Recently watched',
     clearRecent: 'Clear',
     chapterLabel: n => `Chapter ${n}`,
@@ -191,6 +227,11 @@ const copy: Record<TextLanguage, CopyPack> = {
     voiceKorOnly: 'KR voice only',
     fail: 'Could not load the story catalog. Check the deployed resource pack.',
     retry: 'Retry',
+    resumeTitle: 'Resume playback?',
+    resumeProgress: pct => `Last watched to ~${pct}%`,
+    resumeContinue: 'Resume',
+    resumeRestart: 'Start from beginning',
+    resumeCancel: 'Cancel',
   },
   ja: {
     title: 'ストーリー一覧',
@@ -200,6 +241,7 @@ const copy: Record<TextLanguage, CopyPack> = {
     searchScopeAll: 'すべて',
     searchScopeCategory: '現在のカテゴリ',
     searchSummary: (n, q) => `「${q}」の検索結果 · ${n} 件`,
+    searchLoadMore: n => `さらに表示（残り ${n} 件）`,
     chapterFilter: '章・使徒を絞り込み…',
     chaptersHeading: 'チャプター',
     charactersHeading: '使徒一覧',
@@ -208,8 +250,10 @@ const copy: Record<TextLanguage, CopyPack> = {
     totalBadge: n => `全 ${n} 話`,
     watchedProgress: (done, total) => `視聴済み ${done} / ${total}`,
     watchedTag: '視聴済み',
+    inProgressTag: pct => `途中 ${pct}%`,
     playFromStart: '第 1 話から再生',
     continueEpisode: n => `第 ${n} 話から続ける`,
+    continueEpisodeProgress: (n, pct) => `第 ${n} 話の続き · ${pct}%`,
     recentHeading: '最近見たストーリー',
     clearRecent: '履歴を消去',
     chapterLabel: n => `第 ${n} 章`,
@@ -230,23 +274,35 @@ const copy: Record<TextLanguage, CopyPack> = {
     voiceKorOnly: '韓国語音声のみ',
     fail: '一覧を読み込めません。配信データを確認してください。',
     retry: '再試行',
+    resumeTitle: '前回の続きから再生しますか？',
+    resumeProgress: pct => `前回の進捗：約 ${pct}%`,
+    resumeContinue: '続きから見る',
+    resumeRestart: '最初から見る',
+    resumeCancel: 'キャンセル',
   },
 };
 
 let catalog: SiteCatalog | undefined;
 let categories: CategoryGroup[] = [];
 let episodeByUid = new Map<number, SiteEpisode>();
+let searchIndex = new Map<number, string>();
+let modelUiLang: TextLanguage | null = null;
 let activeCategoryId: number | null = null;
 const selectedChapterByCategory = new Map<number, string>();
 let chapterFilterText = '';
 let searchScope: 'all' | 'category' = 'all';
-let recentUids: number[] = readNumberList(RECENT_STORAGE_KEY);
-let watchedUids = new Set<number>(readNumberList(WATCHED_STORAGE_KEY));
+let recentUids: number[] = readRecentEpisodes();
+let watchedUids: Set<number> = readWatchedEpisodes();
+let bookmarks: Map<number, EpisodeBookmark> = readBookmarks();
 
 let frame: HTMLIFrameElement | undefined;
 let currentEpisodeUid: number | null = null;
 let lastFocusHref: string | null = null;
 let fullBtnRef: HTMLButtonElement | undefined;
+let toolbarBarRef: HTMLElement | undefined;
+let activeModal: HTMLElement | undefined;
+let searchDebounceTimer: number | undefined;
+let railFilterTimer: number | undefined;
 
 let prefs: LanguagePreferences;
 try {
@@ -258,25 +314,18 @@ try {
 
 restoreViewState();
 
-function readNumberList(key: string): number[] {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((v): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0)
-      : [];
-  } catch {
-    return [];
-  }
-}
-
 function writeStorage(key: string, value: unknown) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Ignore private-mode storage quota errors.
   }
+}
+
+function syncProgressFromStorage() {
+  watchedUids = readWatchedEpisodes();
+  recentUids = readRecentEpisodes();
+  bookmarks = readBookmarks();
 }
 
 function restoreViewState() {
@@ -309,13 +358,6 @@ function persistViewState() {
   }
 }
 
-function recordWatched(uid: number) {
-  watchedUids.add(uid);
-  recentUids = [uid, ...recentUids.filter(id => id !== uid)].slice(0, MAX_RECENT);
-  writeStorage(WATCHED_STORAGE_KEY, [...watchedUids]);
-  writeStorage(RECENT_STORAGE_KEY, recentUids);
-}
-
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -327,56 +369,64 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function iconSvg(kind: 'book' | 'search' | 'clear' | 'play' | 'check' | 'back' | 'prev' | 'next' | 'full'): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 20 20');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.classList.add('icon');
-  const path = (d: string, fill = 'none', stroke = 'currentColor', width = '1.8') => {
-    const p = document.createElementNS(ns, 'path');
-    p.setAttribute('d', d);
-    p.setAttribute('fill', fill);
-    if (stroke !== 'none') {
-      p.setAttribute('stroke', stroke);
-      p.setAttribute('stroke-width', width);
-      p.setAttribute('stroke-linecap', 'round');
-      p.setAttribute('stroke-linejoin', 'round');
+type IconKind = 'book' | 'search' | 'clear' | 'play' | 'check' | 'back' | 'prev' | 'next' | 'full';
+const iconCache = new Map<IconKind, SVGSVGElement>();
+
+function iconSvg(kind: IconKind): SVGSVGElement {
+  let template = iconCache.get(kind);
+  if (!template) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('icon');
+    const path = (d: string, fill = 'none', stroke = 'currentColor', width = '1.8') => {
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', d);
+      p.setAttribute('fill', fill);
+      if (stroke !== 'none') {
+        p.setAttribute('stroke', stroke);
+        p.setAttribute('stroke-width', width);
+        p.setAttribute('stroke-linecap', 'round');
+        p.setAttribute('stroke-linejoin', 'round');
+      }
+      svg.append(p);
+    };
+    switch (kind) {
+      case 'book':
+        path('M4.5 3.5h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z');
+        path('M7 7.5h6M7 10.5h6M7 13.5h4');
+        break;
+      case 'search':
+        path('M9 3.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z');
+        path('M13.2 13.2L16.8 16.8');
+        break;
+      case 'clear':
+        path('M5.5 5.5l9 9M14.5 5.5l-9 9');
+        break;
+      case 'play':
+        path('M6.5 4.5l9 5.5-9 5.5V4.5z', 'currentColor', 'none');
+        break;
+      case 'check':
+        path('M4.5 10.5l3.5 3.5 7.5-8', 'none', 'currentColor', '2.1');
+        break;
+      case 'back':
+        path('M12.5 4.5L7 10l5.5 5.5');
+        break;
+      case 'prev':
+        path('M12 5l-5 5 5 5');
+        break;
+      case 'next':
+        path('M8 5l5 5-5 5');
+        break;
+      case 'full':
+        path('M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4');
+        break;
     }
-    svg.append(p);
-  };
-  switch (kind) {
-    case 'book':
-      path('M4.5 3.5h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z');
-      path('M7 7.5h6M7 10.5h6M7 13.5h4');
-      break;
-    case 'search':
-      path('M9 3.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z');
-      path('M13.2 13.2L16.8 16.8');
-      break;
-    case 'clear':
-      path('M5.5 5.5l9 9M14.5 5.5l-9 9');
-      break;
-    case 'play':
-      path('M6.5 4.5l9 5.5-9 5.5V4.5z', 'currentColor', 'none');
-      break;
-    case 'check':
-      path('M4.5 10.5l3.5 3.5 7.5-8', 'none', 'currentColor', '2.1');
-      break;
-    case 'back':
-      path('M12.5 4.5L7 10l5.5 5.5');
-      break;
-    case 'prev':
-      path('M12 5l-5 5 5 5');
-      break;
-    case 'next':
-      path('M8 5l5 5-5 5');
-      break;
-    case 'full':
-      path('M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4');
-      break;
+    iconCache.set(kind, svg);
+    template = svg;
   }
-  return svg;
+  return template.cloneNode(true) as SVGSVGElement;
 }
 
 // --- Static Shell ---
@@ -429,7 +479,7 @@ for (const kind of ['ui', 'story', 'voice'] as const) {
   select.addEventListener('change', () => {
     prefs = {...prefs, [kind]: select.value};
     writeStorage(LANGUAGE_STORAGE_KEY, prefs);
-    rebuildModel();
+    if (kind === 'ui') rebuildModel();
     render();
   });
   label.append(span, select);
@@ -462,10 +512,18 @@ searchInput.addEventListener('input', () => {
   const hasValue = searchInput.value.trim().length > 0;
   searchClearBtn.hidden = !hasValue;
   searchShortcut.hidden = hasValue;
-  renderWorkspace();
+  if (searchDebounceTimer !== undefined) window.clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = window.setTimeout(() => {
+    searchDebounceTimer = undefined;
+    renderWorkspace();
+  }, hasValue ? 100 : 0);
 });
 
 searchClearBtn.addEventListener('click', () => {
+  if (searchDebounceTimer !== undefined) {
+    window.clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = undefined;
+  }
   searchInput.value = '';
   searchClearBtn.hidden = true;
   searchShortcut.hidden = false;
@@ -474,6 +532,13 @@ searchClearBtn.addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', event => {
+  if (activeModal) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeResumeModal();
+    }
+    return;
+  }
   if (!playerHost.hidden) return;
   const target = event.target as HTMLElement | null;
   const inField = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
@@ -496,14 +561,51 @@ document.addEventListener('fullscreenchange', () => {
   if (label) label.textContent = document.fullscreenElement ? c.exitFull : c.full;
 });
 
+window.addEventListener('message', event => {
+  if (event.origin !== location.origin || !frame || event.source !== frame.contentWindow) return;
+  const payload = event.data as Record<string, unknown> | null;
+  if (!payload || typeof payload !== 'object') return;
+  if (payload.type === 'trickcal-episode-state') {
+    syncProgressFromStorage();
+  } else if (payload.type === 'trickcal-episode-change') {
+    const uid = Number(payload.episodeUid);
+    const ep = episodeByUid.get(uid);
+    if (!ep) return;
+    currentEpisodeUid = ep.uid;
+    lastFocusHref = base + '?episode=' + ep.uid;
+    history.replaceState({}, '', lastFocusHref);
+    syncProgressFromStorage();
+    if (toolbarBarRef) updateReplayToolbar(toolbarBarRef, ep);
+  }
+});
+
 function rebuildModel() {
   if (!catalog) {
     categories = [];
     episodeByUid = new Map();
+    searchIndex = new Map();
+    modelUiLang = null;
     return;
   }
   categories = buildDirectoryModel(catalog.episodes, prefs.ui);
   episodeByUid = new Map(catalog.episodes.map(e => [e.uid, e]));
+  searchIndex = new Map();
+  for (const entry of catalog.episodes) {
+    const haystack = [
+      entry.title,
+      ...Object.values(entry.titles ?? {}),
+      sanitizeDisplayText(entry.chapterTitle),
+      categoryDisplayTitle(entry.category, entry.categoryTitle, prefs.ui),
+      entry.categoryTitle,
+      entry.nativeCategoryTitle ?? '',
+      String(entry.uid),
+      String(entry.chapterUid),
+    ]
+      .join(' ')
+      .toLocaleLowerCase();
+    searchIndex.set(entry.uid, haystack);
+  }
+  modelUiLang = prefs.ui;
   if (activeCategoryId === null || !categories.some(cat => cat.category === activeCategoryId)) {
     activeCategoryId = categories[0]?.category ?? null;
   }
@@ -524,12 +626,127 @@ function getActiveChapter(cat: CategoryGroup): ChapterGroup | undefined {
   return cat.chapters.find(ch => ch.id === id) ?? cat.chapters[0];
 }
 
-function openEpisode(e: SiteEpisode, fullscreen = false, push = true) {
+function closeResumeModal() {
+  activeModal?.remove();
+  activeModal = undefined;
+}
+
+function launchEpisode(
+  e: SiteEpisode,
+  fullscreen = false,
+  push = true,
+  resumeEventUid?: number,
+) {
   const href = base + '?episode=' + e.uid;
   lastFocusHref = href;
   if (push) history.pushState({}, '', href);
   else history.replaceState({}, '', href);
-  showReplay(e, fullscreen);
+  showReplay(e, fullscreen, resumeEventUid);
+}
+
+function showResumeModal(
+  e: SiteEpisode,
+  bookmark: EpisodeBookmark,
+  fullscreen: boolean,
+  push: boolean,
+  onCancel?: () => void,
+) {
+  closeResumeModal();
+  const c = copy[prefs.ui];
+  const pct = formatBookmarkPercent(bookmark.progress);
+  const titleText = episodeTitle(e, prefs.ui);
+  const chText = sanitizeDisplayText(e.chapterTitle);
+
+  const backdrop = el('div', 'resume-backdrop');
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.setAttribute('aria-label', c.resumeTitle);
+
+  const card = el('div', 'resume-modal');
+
+  const head = el('div', 'resume-head');
+  const titleBlock = el('div', 'resume-head-text');
+  if (chText && chText !== titleText) {
+    titleBlock.append(el('span', 'resume-eyebrow', chText));
+  }
+  titleBlock.append(el('h2', 'resume-heading', c.resumeTitle));
+  const closeBtn = el('button', 'resume-close');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', c.resumeCancel);
+  closeBtn.append(iconSvg('clear'));
+  head.append(titleBlock, closeBtn);
+
+  const body = el('div', 'resume-body');
+  body.append(el('div', 'resume-ep-title', titleText));
+
+  const progressRow = el('div', 'resume-progress-row');
+  progressRow.append(el('span', 'resume-progress-label', c.resumeProgress(pct)));
+  const barTrack = el('div', 'resume-progress-track');
+  const barFill = el('div', 'resume-progress-fill');
+  barFill.style.width = `${pct}%`;
+  barTrack.append(barFill);
+  body.append(progressRow, barTrack);
+
+  if (bookmark.snippet) {
+    const quote = el('p', 'resume-snippet');
+    quote.textContent = bookmark.speaker
+      ? `${bookmark.speaker}：「${bookmark.snippet}」`
+      : `「${bookmark.snippet}」`;
+    body.append(quote);
+  }
+
+  const actions = el('div', 'resume-actions');
+  const restartBtn = el('button', 'resume-btn resume-btn--secondary', c.resumeRestart);
+  restartBtn.type = 'button';
+  const continueBtn = el('button', 'resume-btn resume-btn--primary');
+  continueBtn.type = 'button';
+  continueBtn.append(iconSvg('play'), el('span', undefined, c.resumeContinue));
+  actions.append(restartBtn, continueBtn);
+
+  card.append(head, body, actions);
+  backdrop.append(card);
+
+  const dismiss = () => {
+    closeResumeModal();
+    onCancel?.();
+  };
+
+  backdrop.addEventListener('click', ev => {
+    if (ev.target === backdrop) dismiss();
+  });
+  closeBtn.addEventListener('click', dismiss);
+
+  continueBtn.addEventListener('click', () => {
+    closeResumeModal();
+    launchEpisode(e, fullscreen, push, bookmark.eventUid);
+  });
+
+  restartBtn.addEventListener('click', () => {
+    closeResumeModal();
+    clearEpisodeBookmark(e.uid);
+    bookmarks.delete(e.uid);
+    launchEpisode(e, fullscreen, push);
+  });
+
+  const mountTarget = (document.fullscreenElement as HTMLElement | null) ?? root;
+  mountTarget.append(backdrop);
+  activeModal = backdrop;
+  continueBtn.focus();
+}
+
+function openEpisode(
+  e: SiteEpisode,
+  fullscreen = false,
+  push = true,
+  onCancel?: () => void,
+) {
+  syncProgressFromStorage();
+  const bookmark = getEpisodeBookmark(e.uid);
+  if (bookmark) {
+    showResumeModal(e, bookmark, fullscreen, push, onCancel);
+    return;
+  }
+  launchEpisode(e, fullscreen, push);
 }
 
 function createEpisodeRow(
@@ -541,7 +758,10 @@ function createEpisodeRow(
   const card = el('a', options.gridMode ? 'story-card story-card--grid' : 'story-card');
   card.href = base + '?episode=' + e.uid;
   const isWatched = watchedUids.has(e.uid);
+  const bookmark = bookmarks.get(e.uid);
+  const bookmarkPct = bookmark ? formatBookmarkPercent(bookmark.progress) : 0;
   if (isWatched) card.classList.add('is-watched');
+  if (bookmark) card.classList.add('is-in-progress');
 
   const primaryTitle = episodeTitle(e, prefs.ui);
   const secondary = episodeSecondaryTitle(e, prefs.ui, prefs.story);
@@ -561,6 +781,7 @@ function createEpisodeRow(
     const badges = el('span', 'card-badges');
     if (voice === 'jpn') badges.append(el('span', 'pill pill--voice', c.voiceJpnOnly));
     else if (voice === 'kor') badges.append(el('span', 'pill pill--voice', c.voiceKorOnly));
+    if (bookmark) badges.append(el('span', 'pill pill--progress', c.inProgressTag(bookmarkPct)));
     if (isWatched) badges.append(el('span', 'pill pill--watched', c.watchedTag));
     if (badges.childElementCount) topMeta.append(badges);
 
@@ -574,11 +795,18 @@ function createEpisodeRow(
     if (topMeta.childElementCount) card.append(topMeta);
     card.append(titleEl);
     if (secondary) card.append(el('span', 'card-secondary', secondary));
+    if (bookmark) {
+      const bar = el('div', 'card-progress-bar');
+      const fill = el('div', 'card-progress-fill');
+      fill.style.width = `${bookmarkPct}%`;
+      bar.append(fill);
+      card.append(bar);
+    }
     card.append(footRow);
   } else {
     if (indexLabel !== null) {
       const idx = el('span', 'ep-index');
-      if (isWatched) {
+      if (isWatched && !bookmark) {
         idx.append(iconSvg('check'));
         idx.title = c.watchedTag;
       } else {
@@ -601,8 +829,17 @@ function createEpisodeRow(
     meta.append(el('small', 'ep-uid', `#${e.uid}`));
     if (voice === 'jpn') meta.append(el('span', 'pill pill--voice', c.voiceJpnOnly));
     else if (voice === 'kor') meta.append(el('span', 'pill pill--voice', c.voiceKorOnly));
+    if (bookmark) meta.append(el('span', 'pill pill--progress', c.inProgressTag(bookmarkPct)));
     if (isWatched) meta.append(el('span', 'pill pill--watched', c.watchedTag));
     body.append(meta);
+
+    if (bookmark) {
+      const bar = el('div', 'card-progress-bar');
+      const fill = el('div', 'card-progress-fill');
+      fill.style.width = `${bookmarkPct}%`;
+      bar.append(fill);
+      body.append(bar);
+    }
 
     const arrow = el('span', 'play-cue');
     arrow.append(iconSvg('play'));
@@ -638,35 +875,41 @@ function renderRecentStrip() {
   clearBtn.type = 'button';
   clearBtn.addEventListener('click', () => {
     recentUids = [];
-    writeStorage(RECENT_STORAGE_KEY, []);
+    clearRecentEpisodes();
     renderRecentStrip();
   });
   barHead.append(clearBtn);
 
   const rail = el('div', 'recent-rail');
+  const frag = document.createDocumentFragment();
   for (const ep of items) {
     const chip = el('a', 'recent-chip');
     chip.href = base + '?episode=' + ep.uid;
     const ch = sanitizeDisplayText(ep.chapterTitle);
     const t = episodeTitle(ep, prefs.ui);
+    const bm = bookmarks.get(ep.uid);
     const chipIcon = el('span', 'recent-play');
     chipIcon.append(iconSvg('play'));
     const textWrap = el('span', 'recent-text');
     textWrap.append(el('strong', undefined, t));
-    if (ch && ch !== t) textWrap.append(el('small', undefined, ch));
+    const subParts: string[] = [];
+    if (ch && ch !== t) subParts.push(ch);
+    if (bm) subParts.push(`${formatBookmarkPercent(bm.progress)}%`);
+    if (subParts.length) textWrap.append(el('small', undefined, subParts.join(' · ')));
     chip.append(chipIcon, textWrap);
     chip.addEventListener('click', event => {
       if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       openEpisode(ep, true, true);
     });
-    rail.append(chip);
+    frag.append(chip);
   }
+  rail.append(frag);
   recentStrip.append(barHead, rail);
 }
 
 function renderCategoryTabs() {
-  categoryRail.replaceChildren();
+  const frag = document.createDocumentFragment();
   for (const cat of categories) {
     const active = cat.category === activeCategoryId;
     const btn = el('button', active ? 'cat-tab is-active' : 'cat-tab');
@@ -675,6 +918,7 @@ function renderCategoryTabs() {
     btn.setAttribute('aria-selected', String(active));
     btn.append(el('span', 'cat-tab-name', cat.title), el('span', 'cat-tab-count', String(cat.episodes.length)));
     btn.addEventListener('click', () => {
+      if (activeCategoryId === cat.category && !searchInput.value.trim()) return;
       activeCategoryId = cat.category;
       chapterFilterText = '';
       if (searchInput.value.trim()) searchScope = 'category';
@@ -682,8 +926,9 @@ function renderCategoryTabs() {
       renderCategoryTabs();
       renderWorkspace();
     });
-    categoryRail.append(btn);
+    frag.append(btn);
   }
+  categoryRail.replaceChildren(frag);
 }
 
 function renderSearchResults(query: string) {
@@ -691,21 +936,29 @@ function renderSearchResults(query: string) {
   const activeCat = getActiveCategory();
   const sourceCategories =
     searchScope === 'category' && activeCat ? [activeCat] : categories;
+  const tokens = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
 
-  const matchedGroups: {cat: CategoryGroup; chapters: {chapter: ChapterGroup; episodes: SiteEpisode[]}[]}[] = [];
-  let totalMatches = 0;
+  interface FlatMatch {
+    cat: CategoryGroup;
+    chapter: ChapterGroup;
+    ep: SiteEpisode;
+    epPos: number;
+  }
 
+  const allMatches: FlatMatch[] = [];
   for (const cat of sourceCategories) {
-    const matchedChapters: {chapter: ChapterGroup; episodes: SiteEpisode[]}[] = [];
     for (const ch of cat.chapters) {
-      const eps = ch.episodes.filter(e => matchesSearch(e, query, prefs.ui));
-      if (eps.length) {
-        matchedChapters.push({chapter: ch, episodes: eps});
-        totalMatches += eps.length;
+      for (let i = 0; i < ch.episodes.length; i++) {
+        const ep = ch.episodes[i];
+        const haystack = searchIndex.get(ep.uid) ?? '';
+        if (tokens.every(t => haystack.includes(t))) {
+          allMatches.push({cat, chapter: ch, ep, epPos: i});
+        }
       }
     }
-    if (matchedChapters.length) matchedGroups.push({cat, chapters: matchedChapters});
   }
+
+  const totalMatches = allMatches.length;
 
   const bar = el('div', 'search-bar-summary');
   bar.append(el('div', 'search-summary-text', c.searchSummary(totalMatches, query)));
@@ -747,164 +1000,93 @@ function renderSearchResults(query: string) {
   }
 
   const resultsContainer = el('div', 'search-results');
-  for (const group of matchedGroups) {
-    const section = el('section', 'search-group');
-    const groupHead = el('div', 'search-group-head');
-    const count = group.chapters.reduce((sum, item) => sum + item.episodes.length, 0);
-    groupHead.append(el('h2', undefined, group.cat.title), el('span', 'count-pill', c.episodeCount(count)));
-    section.append(groupHead);
-
-    const listEl = el('div', 'episode-list');
-    for (const {chapter, episodes} of group.chapters) {
-      for (const ep of episodes) {
-        const epPos = chapter.episodes.findIndex(x => x.uid === ep.uid);
-        const idxLabel = chapter.episodes.length > 1 ? String(epPos + 1).padStart(2, '0') : null;
-        const context = chapter.title !== episodeTitle(ep, prefs.ui) ? chapter.title : undefined;
-        listEl.append(createEpisodeRow(ep, idxLabel, {contextBadge: context}));
-      }
-    }
-    section.append(listEl);
-    resultsContainer.append(section);
-  }
-  workspace.append(resultsContainer);
-}
-
-function renderChapterWorkspace(cat: CategoryGroup) {
-  const c = copy[prefs.ui];
-  const activeChapter = getActiveChapter(cat);
-  if (!activeChapter) {
-    workspace.append(el('div', 'empty-state', c.empty));
-    return;
+  const sectionLists = new Map<number, HTMLElement>();
+  const categoryTotals = new Map<number, number>();
+  for (const m of allMatches) {
+    categoryTotals.set(m.cat.category, (categoryTotals.get(m.cat.category) ?? 0) + 1);
   }
 
-  const activeChapterIdx = cat.chapters.findIndex(ch => ch.id === activeChapter.id);
-  const split = el('div', 'master-detail');
+  let renderedCount = 0;
+  let loadMoreWrap: HTMLElement | undefined;
 
-  // --- Mobile Chapter Switcher ---
-  const mobileBar = el('div', 'mobile-chapter-bar');
-  const prevChBtn = el('button', 'icon-btn');
-  prevChBtn.type = 'button';
-  prevChBtn.disabled = activeChapterIdx <= 0;
-  prevChBtn.setAttribute('aria-label', c.prevChapter);
-  prevChBtn.append(iconSvg('prev'));
-  prevChBtn.addEventListener('click', () => {
-    const prev = cat.chapters[activeChapterIdx - 1];
-    if (!prev) return;
-    selectedChapterByCategory.set(cat.category, prev.id);
-    persistViewState();
-    renderWorkspace();
-  });
+  const appendBatch = () => {
+    const slice = allMatches.slice(renderedCount, renderedCount + SEARCH_PAGE_SIZE);
+    renderedCount += slice.length;
 
-  const mobileSelect = el('select', 'mobile-chapter-select');
-  mobileSelect.setAttribute('aria-label', cat.category === 104 ? c.charactersHeading : c.chaptersHeading);
-  cat.chapters.forEach((ch, idx) => {
-    const opt = el('option');
-    opt.value = ch.id;
-    const prefix = cat.category === 101 ? `${String(idx + 1).padStart(2, '0')} · ` : '';
-    opt.textContent = `${prefix}${ch.title} (${ch.episodes.length})`;
-    mobileSelect.append(opt);
-  });
-  mobileSelect.value = activeChapter.id;
-  mobileSelect.addEventListener('change', () => {
-    selectedChapterByCategory.set(cat.category, mobileSelect.value);
-    persistViewState();
-    renderWorkspace();
-  });
+    const batchFrags = new Map<HTMLElement, DocumentFragment>();
+    const newSectionsFrag = document.createDocumentFragment();
 
-  const nextChBtn = el('button', 'icon-btn');
-  nextChBtn.type = 'button';
-  nextChBtn.disabled = activeChapterIdx >= cat.chapters.length - 1;
-  nextChBtn.setAttribute('aria-label', c.nextChapter);
-  nextChBtn.append(iconSvg('next'));
-  nextChBtn.addEventListener('click', () => {
-    const next = cat.chapters[activeChapterIdx + 1];
-    if (!next) return;
-    selectedChapterByCategory.set(cat.category, next.id);
-    persistViewState();
-    renderWorkspace();
-  });
-
-  mobileBar.append(prevChBtn, mobileSelect, nextChBtn);
-
-  // --- Desktop Left Chapter Rail ---
-  const rail = el('aside', 'chapter-rail');
-  const railHead = el('div', 'rail-head');
-  railHead.append(
-    el('span', 'rail-title', cat.category === 104 ? c.charactersHeading : c.chaptersHeading),
-    el('span', 'count-pill', c.chapterCount(cat.chapters.length)),
-  );
-  rail.append(railHead);
-
-  const railList = el('div', 'chapter-list');
-
-  const renderRailItems = () => {
-    railList.replaceChildren();
-    const filterQ = chapterFilterText.trim().toLocaleLowerCase();
-    const visible = cat.chapters
-      .map((ch, idx) => ({ch, idx}))
-      .filter(({ch}) => !filterQ || ch.title.toLocaleLowerCase().includes(filterQ) || String(ch.chapterUid).includes(filterQ));
-
-    if (!visible.length) {
-      railList.append(el('div', 'rail-empty', c.emptyChapterFilter));
-      return;
+    for (const {cat, chapter, ep, epPos} of slice) {
+      let listEl = sectionLists.get(cat.category);
+      if (!listEl) {
+        const section = el('section', 'search-group');
+        const groupHead = el('div', 'search-group-head');
+        groupHead.append(
+          el('h2', undefined, cat.title),
+          el('span', 'count-pill', c.episodeCount(categoryTotals.get(cat.category) ?? 0)),
+        );
+        listEl = el('div', 'episode-list');
+        section.append(groupHead, listEl);
+        sectionLists.set(cat.category, listEl);
+        newSectionsFrag.append(section);
+      }
+      let frag = batchFrags.get(listEl);
+      if (!frag) {
+        frag = document.createDocumentFragment();
+        batchFrags.set(listEl, frag);
+      }
+      const idxLabel = chapter.episodes.length > 1 ? String(epPos + 1).padStart(2, '0') : null;
+      const context = chapter.title !== episodeTitle(ep, prefs.ui) ? chapter.title : undefined;
+      frag.append(createEpisodeRow(ep, idxLabel, {contextBadge: context}));
     }
 
-    for (const {ch, idx} of visible) {
-      const isSelected = ch.id === activeChapter.id;
-      const done = ch.episodes.filter(ep => watchedUids.has(ep.uid)).length;
-      const btn = el('button', isSelected ? 'chapter-item is-active' : 'chapter-item');
-      btn.type = 'button';
-      btn.setAttribute('aria-current', isSelected ? 'true' : 'false');
+    for (const [listEl, frag] of batchFrags) listEl.append(frag);
+    if (newSectionsFrag.childNodes.length) resultsContainer.append(newSectionsFrag);
 
-      const left = el('div', 'chapter-item-main');
-      if (cat.category === 101) {
-        left.append(el('span', 'chapter-num', String(idx + 1).padStart(2, '0')));
-      }
-      left.append(el('span', 'chapter-name', ch.title));
-
-      const right = el(
-        'span',
-        done > 0 ? 'chapter-count has-progress' : 'chapter-count',
-        done > 0 ? `${done}/${ch.episodes.length}` : String(ch.episodes.length),
-      );
-      btn.append(left, right);
-      btn.addEventListener('click', () => {
-        selectedChapterByCategory.set(cat.category, ch.id);
-        persistViewState();
-        renderWorkspace();
-      });
-      railList.append(btn);
+    loadMoreWrap?.remove();
+    const remaining = totalMatches - renderedCount;
+    if (remaining > 0) {
+      loadMoreWrap = el('div', 'load-more-wrap');
+      const moreBtn = el('button', 'load-more-btn', c.searchLoadMore(remaining));
+      moreBtn.type = 'button';
+      moreBtn.addEventListener('click', appendBatch);
+      loadMoreWrap.append(moreBtn);
+      resultsContainer.append(loadMoreWrap);
+    } else {
+      loadMoreWrap = undefined;
     }
   };
 
-  if (cat.chapters.length > 12) {
-    const filterInput = el('input', 'rail-filter');
-    filterInput.type = 'search';
-    filterInput.placeholder = c.chapterFilter;
-    filterInput.setAttribute('aria-label', c.chapterFilter);
-    filterInput.value = chapterFilterText;
-    filterInput.addEventListener('input', () => {
-      chapterFilterText = filterInput.value;
-      renderRailItems();
-    });
-    rail.append(filterInput);
-  }
+  appendBatch();
+  workspace.append(resultsContainer);
+}
 
-  renderRailItems();
-  rail.append(railList);
-
-  // --- Right Detail Stage ---
+function buildChapterStage(cat: CategoryGroup, activeChapter: ChapterGroup, activeChapterIdx: number): HTMLElement {
+  const c = copy[prefs.ui];
   const stage = el('section', 'chapter-stage');
   const watchedCount = activeChapter.episodes.filter(ep => watchedUids.has(ep.uid)).length;
+
+  let bookmarkedIdx = -1;
+  let latestBookmarkAt = -1;
+  activeChapter.episodes.forEach((ep, idx) => {
+    const bm = bookmarks.get(ep.uid);
+    if (bm && bm.updatedAt >= latestBookmarkAt) {
+      latestBookmarkAt = bm.updatedAt;
+      bookmarkedIdx = idx;
+    }
+  });
+
   const firstUnwatchedIdx = activeChapter.episodes.findIndex(ep => !watchedUids.has(ep.uid));
-  const ctaEpisode =
-    watchedCount > 0 && firstUnwatchedIdx > 0
-      ? activeChapter.episodes[firstUnwatchedIdx]
-      : activeChapter.episodes[0];
-  const ctaLabel =
-    watchedCount > 0 && firstUnwatchedIdx > 0
-      ? c.continueEpisode(firstUnwatchedIdx + 1)
-      : c.playFromStart;
+  let ctaEpisode = activeChapter.episodes[0];
+  let ctaLabel = c.playFromStart;
+  if (bookmarkedIdx >= 0) {
+    ctaEpisode = activeChapter.episodes[bookmarkedIdx];
+    const pct = formatBookmarkPercent(bookmarks.get(ctaEpisode.uid)!.progress);
+    ctaLabel = c.continueEpisodeProgress(bookmarkedIdx + 1, pct);
+  } else if (watchedCount > 0 && firstUnwatchedIdx > 0) {
+    ctaEpisode = activeChapter.episodes[firstUnwatchedIdx];
+    ctaLabel = c.continueEpisode(firstUnwatchedIdx + 1);
+  }
 
   const hero = el('div', 'chapter-hero');
   const heroInfo = el('div', 'chapter-hero-info');
@@ -916,7 +1098,10 @@ function renderChapterWorkspace(cat: CategoryGroup) {
   const heroStats = el('div', 'chapter-stats');
   heroStats.append(el('span', undefined, c.episodeCount(activeChapter.episodes.length)));
   if (watchedCount > 0) {
-    heroStats.append(el('span', 'dot', '·'), el('span', 'watched-stat', c.watchedProgress(watchedCount, activeChapter.episodes.length)));
+    heroStats.append(
+      el('span', 'dot', '·'),
+      el('span', 'watched-stat', c.watchedProgress(watchedCount, activeChapter.episodes.length)),
+    );
   }
   heroInfo.append(heroStats);
 
@@ -940,12 +1125,168 @@ function renderChapterWorkspace(cat: CategoryGroup) {
   hero.append(heroInfo, cta);
 
   const listEl = el('div', 'episode-list');
+  const frag = document.createDocumentFragment();
   activeChapter.episodes.forEach((ep, idx) => {
-    listEl.append(createEpisodeRow(ep, String(idx + 1).padStart(2, '0')));
+    frag.append(createEpisodeRow(ep, String(idx + 1).padStart(2, '0')));
   });
+  listEl.append(frag);
 
   stage.append(hero, listEl);
-  split.append(mobileBar, rail, stage);
+  return stage;
+}
+
+function renderChapterWorkspace(cat: CategoryGroup) {
+  const c = copy[prefs.ui];
+  const initialChapter = getActiveChapter(cat);
+  if (!initialChapter) {
+    workspace.append(el('div', 'empty-state', c.empty));
+    return;
+  }
+
+  let currentChapter = initialChapter;
+  let currentChapterIdx = cat.chapters.findIndex(ch => ch.id === currentChapter.id);
+  const split = el('div', 'master-detail');
+  const railButtons = new Map<string, HTMLButtonElement>();
+  let stageRef: HTMLElement;
+
+  // --- Mobile Chapter Switcher ---
+  const mobileBar = el('div', 'mobile-chapter-bar');
+  const prevChBtn = el('button', 'icon-btn');
+  prevChBtn.type = 'button';
+  prevChBtn.setAttribute('aria-label', c.prevChapter);
+  prevChBtn.append(iconSvg('prev'));
+
+  const mobileSelect = el('select', 'mobile-chapter-select');
+  mobileSelect.setAttribute('aria-label', cat.category === 104 ? c.charactersHeading : c.chaptersHeading);
+  const optFrag = document.createDocumentFragment();
+  cat.chapters.forEach((ch, idx) => {
+    const opt = el('option');
+    opt.value = ch.id;
+    const prefix = cat.category === 101 ? `${String(idx + 1).padStart(2, '0')} · ` : '';
+    opt.textContent = `${prefix}${ch.title} (${ch.episodes.length})`;
+    optFrag.append(opt);
+  });
+  mobileSelect.append(optFrag);
+
+  const nextChBtn = el('button', 'icon-btn');
+  nextChBtn.type = 'button';
+  nextChBtn.setAttribute('aria-label', c.nextChapter);
+  nextChBtn.append(iconSvg('next'));
+
+  const selectChapter = (chapterId: string) => {
+    const nextIdx = cat.chapters.findIndex(ch => ch.id === chapterId);
+    if (nextIdx < 0 || cat.chapters[nextIdx].id === currentChapter.id) return;
+    const prevBtn = railButtons.get(currentChapter.id);
+    if (prevBtn) {
+      prevBtn.classList.remove('is-active');
+      prevBtn.setAttribute('aria-current', 'false');
+    }
+    currentChapter = cat.chapters[nextIdx];
+    currentChapterIdx = nextIdx;
+    selectedChapterByCategory.set(cat.category, currentChapter.id);
+    persistViewState();
+
+    const nextBtn = railButtons.get(currentChapter.id);
+    if (nextBtn) {
+      nextBtn.classList.add('is-active');
+      nextBtn.setAttribute('aria-current', 'true');
+    }
+    mobileSelect.value = currentChapter.id;
+    prevChBtn.disabled = currentChapterIdx <= 0;
+    nextChBtn.disabled = currentChapterIdx >= cat.chapters.length - 1;
+
+    const nextStage = buildChapterStage(cat, currentChapter, currentChapterIdx);
+    stageRef.replaceWith(nextStage);
+    stageRef = nextStage;
+  };
+
+  prevChBtn.disabled = currentChapterIdx <= 0;
+  nextChBtn.disabled = currentChapterIdx >= cat.chapters.length - 1;
+  mobileSelect.value = currentChapter.id;
+
+  prevChBtn.addEventListener('click', () => {
+    const prev = cat.chapters[currentChapterIdx - 1];
+    if (prev) selectChapter(prev.id);
+  });
+  mobileSelect.addEventListener('change', () => selectChapter(mobileSelect.value));
+  nextChBtn.addEventListener('click', () => {
+    const next = cat.chapters[currentChapterIdx + 1];
+    if (next) selectChapter(next.id);
+  });
+
+  mobileBar.append(prevChBtn, mobileSelect, nextChBtn);
+
+  // --- Desktop Left Chapter Rail ---
+  const rail = el('aside', 'chapter-rail');
+  const railHead = el('div', 'rail-head');
+  railHead.append(
+    el('span', 'rail-title', cat.category === 104 ? c.charactersHeading : c.chaptersHeading),
+    el('span', 'count-pill', c.chapterCount(cat.chapters.length)),
+  );
+  rail.append(railHead);
+
+  const railList = el('div', 'chapter-list');
+
+  const renderRailItems = () => {
+    railButtons.clear();
+    const filterQ = chapterFilterText.trim().toLocaleLowerCase();
+    const visible = cat.chapters
+      .map((ch, idx) => ({ch, idx}))
+      .filter(({ch}) => !filterQ || ch.title.toLocaleLowerCase().includes(filterQ) || String(ch.chapterUid).includes(filterQ));
+
+    if (!visible.length) {
+      railList.replaceChildren(el('div', 'rail-empty', c.emptyChapterFilter));
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const {ch, idx} of visible) {
+      const isSelected = ch.id === currentChapter.id;
+      const done = ch.episodes.filter(ep => watchedUids.has(ep.uid)).length;
+      const hasInProgress = ch.episodes.some(ep => bookmarks.has(ep.uid));
+      const btn = el('button', isSelected ? 'chapter-item is-active' : 'chapter-item');
+      btn.type = 'button';
+      btn.setAttribute('aria-current', isSelected ? 'true' : 'false');
+
+      const left = el('div', 'chapter-item-main');
+      if (cat.category === 101) {
+        left.append(el('span', 'chapter-num', String(idx + 1).padStart(2, '0')));
+      }
+      left.append(el('span', 'chapter-name', ch.title));
+
+      const rightClass =
+        done > 0 || hasInProgress ? 'chapter-count has-progress' : 'chapter-count';
+      const rightText = done > 0 ? `${done}/${ch.episodes.length}` : String(ch.episodes.length);
+      btn.append(left, el('span', rightClass, rightText));
+      btn.addEventListener('click', () => selectChapter(ch.id));
+      railButtons.set(ch.id, btn);
+      frag.append(btn);
+    }
+    railList.replaceChildren(frag);
+  };
+
+  if (cat.chapters.length > 12) {
+    const filterInput = el('input', 'rail-filter');
+    filterInput.type = 'search';
+    filterInput.placeholder = c.chapterFilter;
+    filterInput.setAttribute('aria-label', c.chapterFilter);
+    filterInput.value = chapterFilterText;
+    filterInput.addEventListener('input', () => {
+      chapterFilterText = filterInput.value;
+      if (railFilterTimer !== undefined) window.clearTimeout(railFilterTimer);
+      railFilterTimer = window.setTimeout(() => {
+        railFilterTimer = undefined;
+        renderRailItems();
+      }, 60);
+    });
+    rail.append(filterInput);
+  }
+
+  renderRailItems();
+  rail.append(railList);
+
+  stageRef = buildChapterStage(cat, currentChapter, currentChapterIdx);
+  split.append(mobileBar, rail, stageRef);
   workspace.append(split);
 }
 
@@ -965,9 +1306,11 @@ function renderGridWorkspace(cat: CategoryGroup) {
   head.append(headInfo);
 
   const grid = el('div', 'story-grid');
+  const frag = document.createDocumentFragment();
   cat.episodes.forEach((ep, idx) => {
-    grid.append(createEpisodeRow(ep, String(idx + 1).padStart(2, '0'), {gridMode: true}));
+    frag.append(createEpisodeRow(ep, String(idx + 1).padStart(2, '0'), {gridMode: true}));
   });
+  grid.append(frag);
 
   workspace.append(head, grid);
 }
@@ -1024,19 +1367,10 @@ function render() {
   renderWorkspace();
 }
 
-function showReplay(e: SiteEpisode, fullscreen = false) {
-  const selected = selectPlayback(e, prefs);
+function updateReplayToolbar(bar: HTMLElement, e: SiteEpisode) {
   const c = copy[prefs.ui];
-  currentEpisodeUid = e.uid;
-  recordWatched(e.uid);
-
-  directory.hidden = true;
-  playerHost.hidden = false;
-  playerHost.replaceChildren();
-  document.body.classList.add('playing');
-
   const navInfo = adjacentEpisodes(categories, e.uid);
-  const bar = el('nav', 'replay-toolbar');
+  bar.replaceChildren();
 
   const back = el('a', 'toolbar-btn');
   back.href = base;
@@ -1091,12 +1425,34 @@ function showReplay(e: SiteEpisode, fullscreen = false) {
   });
   fullBtnRef = full;
   bar.append(full);
+  return back;
+}
 
+function showReplay(e: SiteEpisode, fullscreen = false, resumeEventUid?: number) {
+  const selected = selectPlayback(e, prefs);
+  currentEpisodeUid = e.uid;
+  recentUids = recordRecentEpisode(e.uid);
+
+  directory.hidden = true;
+  playerHost.hidden = false;
+  playerHost.replaceChildren();
+  document.body.classList.add('playing');
+
+  const bar = el('nav', 'replay-toolbar');
+  toolbarBarRef = bar;
+  const back = updateReplayToolbar(bar, e);
+
+  const titleText = episodeTitle(e, prefs.ui);
   frame = el('iframe');
   frame.title = titleText;
   frame.allow = 'autoplay; fullscreen';
   frame.setAttribute('allowfullscreen', '');
-  frame.src = playerURL(base, e, selected);
+  frame.src = playerURL(
+    base,
+    e,
+    selected,
+    resumeEventUid ? {eventUid: resumeEventUid, resume: true} : undefined,
+  );
 
   playerHost.append(frame, bar);
   back.focus();
@@ -1104,9 +1460,11 @@ function showReplay(e: SiteEpisode, fullscreen = false) {
 }
 
 function showDirectory() {
+  closeResumeModal();
   frame?.remove();
   frame = undefined;
   fullBtnRef = undefined;
+  toolbarBarRef = undefined;
   playerHost.replaceChildren();
   playerHost.hidden = true;
   directory.hidden = false;
@@ -1123,6 +1481,8 @@ function showDirectory() {
     // Keep current prefs.
   }
 
+  syncProgressFromStorage();
+
   // Sync active category & chapter to the episode just watched so the user returns right where they were!
   if (currentEpisodeUid !== null) {
     const lastEp = episodeByUid.get(currentEpisodeUid);
@@ -1138,7 +1498,7 @@ function showDirectory() {
     currentEpisodeUid = null;
   }
 
-  rebuildModel();
+  if (modelUiLang !== prefs.ui) rebuildModel();
   render();
 
   const href = lastFocusHref;
@@ -1152,11 +1512,15 @@ function showDirectory() {
 }
 
 function route() {
+  closeResumeModal();
   const raw = new URLSearchParams(location.search).get('episode');
   if (raw) {
     const e = catalog?.episodes.find(item => String(item.uid) === raw);
     if (e) {
-      showReplay(e);
+      openEpisode(e, false, false, () => {
+        history.replaceState({}, '', base);
+        showDirectory();
+      });
     } else {
       showDirectory();
       statusLine.hidden = false;

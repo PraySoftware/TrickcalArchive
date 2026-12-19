@@ -96,6 +96,7 @@ export class ButtonBindings {
       owner=undefined;released=undefined;consumed=true;this.effects.cancel(id);tint?.update({pressed:false},this.frameDelta);hooks.onEnd?.(e.pointerId);
     };
     const move=(e:FederatedPointerEvent)=>{
+      if(owner!==e.pointerId)return;
       const r=view.getRect(path);if(!r)return;const p=node.toLocal(e.global,undefined,new Point());
       if(p.x<0||p.y<0||p.x>r.width||p.y>r.height)this.effects.leave(id,e.pointerId);
     };

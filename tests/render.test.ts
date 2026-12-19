@@ -21,6 +21,22 @@ test('rich text preserves nested color and relative size without displaying tags
   assert.equal(spans.map(x=>x.text).join(''),'甲红大乙');
   assert.equal(spans[2].color,0xff0000);assert.equal(spans[2].scale,1.5);assert.equal(spans[3].color,0x323232);
 });
+test('authored angles around and inside color runs remain visible and preserve color',()=>{
+  const reply=parseText('<<color=#6EA00A>天才精灵</color>的回复>\\n<点点头。>');
+  assert.deepEqual(reply.map(s=>[s.text,s.colorExplicit]),[['<',false],['天才精灵',true],['的回复>\n<点点头。>',false]]);
+  assert.equal(reply[1].color,0x6ea00a);
+  const mars=parseText('<color=#6EA00A><火星></color>');
+  assert.deepEqual(mars.map(s=>[s.text,s.color]),[['<火星>',0x6ea00a]]);
+  assert.equal(parseText('<Eye of Soul> & 1 < 2 <').map(s=>s.text).join(''),'<Eye of Soul> & 1 < 2 <');
+});
+test('TMP styles and escaped breaks work inside literal angle brackets',()=>{
+  const spans=parseText('<<COLOR = "red"><b><i>甲</i></b><#0f08>乙</color><alpha=#80>丙</alpha></color>><br />丁');
+  assert.equal(spans.map(s=>s.text).join(''),'<甲乙丙>\n丁');
+  const [a,b,c]=spans.slice(1,4);
+  assert.equal(a.color,0xff0000);assert.ok(a.bold&&a.italic);
+  assert.equal(b.color,0x00ff00);assert.equal(b.alpha,0x88/255);
+  assert.equal(c.color,0xff0000);assert.equal(c.alpha,0x80/255);
+});
 test('line layout keeps graphemes intact and respects authored and escaped newlines',()=>{
   const lines=wrapGlyphs(parseText('甲🌳乙\n丙'),2,()=>1);
   assert.deepEqual(lines.map(l=>l.map(g=>g.text).join('')),['甲🌳','乙','丙']);

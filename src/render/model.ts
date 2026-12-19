@@ -1,3 +1,5 @@
+import {dialogueParts} from '../engine/dialogue-markup.ts';
+
 export interface CameraState {x:number;y:number;scaleX:number;scaleY:number;rotation:number}
 /** CN1.7 GetScenarioTextColor: Hidden wins over the text-style default. */
 export function scenarioTextColor(dialogueEventType:number,ordinaryColor:number):number{return dialogueEventType===1?0xed8bfc:ordinaryColor;}
@@ -6,7 +8,7 @@ export function rgbaToHex(color?:{r?:number;g?:number;b?:number},fallback=0x3333
   const ch=(v:number)=>Math.round(Math.max(0,Math.min(1,v))*255);
   return (ch(color.r!)<<16)|(ch(color.g!)<<8)|ch(color.b!);
 }
-const zooms:Record<number,number>={5:1.5,6:2,7:2.25,8:2.75,9:3};
+const zooms:Record<number,number>={5:1.5,6:2,7:2.25,8:2.75,9:3,10:2};
 export function cameraTarget(previous:CameraState,type:number,x:number,y:number,value=0):CameraState {
   const out={...previous};
   if(type===0)return out;
@@ -66,26 +68,16 @@ function parseTmpLength(raw:string):{value:number;unit:'px'|'%'|'em'}|undefined{
   return {value,unit};
 }
 export function parseText(raw:string,baseSize=52):TextSpan[]{
-  const normalized=raw.replace(/\\r\\n|\\n/g,'\n').replace(/\\t/g,'\t');
   const defaults:Omit<TextSpan,'text'>={color:0x323232,colorExplicit:false,scale:1,alpha:1,bold:false,italic:false,underline:false,strikethrough:false,align:undefined,indent:undefined};
   let style:Omit<TextSpan,'text'>={...defaults};const stack:{tag:string;style:Omit<TextSpan,'text'>}[]=[];const result:TextSpan[]=[];
-  const regex=/<[^>]*>|[^<]+/g;
-  for(const match of normalized.matchAll(regex)){
-    const part=match[0];
-    if(!part.startsWith('<')){result.push({...style,text:part});continue;}
-    if(/^<br\s*\/?\s*>$/i.test(part)){result.push({...style,text:'\n'});continue;}
-    // TMP shorthand hex color tag: <#RRGGBB> or <#RRGGBBAA>
-    const shortColor=/^<(#?[a-f\d]{3,8})>$/i.exec(part);
-    if(shortColor&&shortColor[1].startsWith('#')){
-      const parsed=parseTmpColor(shortColor[1]);
-      if(parsed){stack.push({tag:'color',style:{...style}});style.color=parsed.color;style.colorExplicit=true;if(parsed.alpha!==undefined)style.alpha=parsed.alpha;}
+  for(const part of dialogueParts(raw)){
+    if(typeof part==='string'){result.push({...style,text:part});continue;}
+    const {tag,value,close}=part;
+    if(close){
+      const index=stack.findLastIndex(x=>x.tag===tag);
+      if(index>=0){style=stack[index].style;stack.splice(index);}
       continue;
     }
-    const close=/^<\/(\w+)/.exec(part);
-    if(close){const index=stack.findLastIndex(x=>x.tag===close[1].toLowerCase());if(index>=0){style=stack[index].style;stack.splice(index);}continue;}
-    const open=/^<(\w+)(?:\s*=\s*["']?([^>"']+))?/.exec(part);if(!open)continue;
-    const tag=open[1].toLowerCase(),value=(open[2]??'').trim();
-    if(!['color','size','b','i','u','s','alpha','align','indent'].includes(tag))continue;
     stack.push({tag,style:{...style}});
     if(tag==='color'){
       const parsed=parseTmpColor(value);

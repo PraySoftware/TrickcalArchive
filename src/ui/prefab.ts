@@ -17,6 +17,7 @@ import {characterEffectProgress,sampleEffectGradient,type5OffsetY} from '../rend
 import { multiplyGraphicColor } from "./colors.ts";
 import { gridCells,distributeMainAxis } from "./runtime-layout.ts";
 import { Spine } from "@esotericsoftware/spine-pixi";
+import { useAtlasDimensions } from "../actors/atlas-size.ts";
 import { resolveUISpineSetup, type UISpineAsset } from "./ui-spine.ts";
 import { SdfImageView } from "./sdf-image.ts";
 import type { UISdfAsset } from "./sdf-model.ts";
@@ -96,6 +97,7 @@ type Entry = {
   imageRevision?: number;
   rawUV?: {x:number;y:number;width:number;height:number};
   textEffect?: {settings:Record<string,any>;enabled:boolean;start?:number};
+  lastTmpLayoutKey?: string;
   preferredWidth?: number;
   preferredHeight?: number;
   minimumWidth?:number;
@@ -111,6 +113,7 @@ const color = (c: any) =>
 export class PrefabView extends Container {
   private tmpLibrary?: TmpFontLibrary;
   private entries = new Map<string, Entry>();
+  private hiddenMaskPaths = new Set<string>();
   private protectedTransforms = new Map<string, { position?: boolean; scale?: boolean; rotation?: boolean }>();
   private screenWidth: number;
   private screenHeight: number;
@@ -161,6 +164,11 @@ export class PrefabView extends Container {
   private async build() {
     if (!this.layout.nodes.some((n) => n.path === this.subtree))
       throw Error(`Unknown UI subtree ${this.subtree}`);
+    for (const c of this.layout.components ?? []) {
+      if (c.data.m_Enabled !== 0 && c.data.m_ShowMaskGraphic === 0) {
+        this.hiddenMaskPaths.add(c.path);
+      }
+    }
     const nodes = this.layout.nodes
       .filter(
         (n) =>
@@ -424,6 +432,7 @@ export class PrefabView extends Container {
           try {
             await Assets.load([asset.skeletonUrl, asset.atlasUrl]);
             if (this.destroyed) return;
+            useAtlasDimensions(Assets.get(asset.atlasUrl));
             spine = Spine.from(asset.skeletonUrl, asset.atlasUrl, {
               autoUpdate: false,
             });
@@ -814,7 +823,7 @@ export class PrefabView extends Container {
     if (e.image) {
       // UGUI keeps the stencil while optionally hiding the mask Graphic itself.
       // Scroll containers install their clipping mask independently of this image.
-      e.image.renderable=!(this.layout.components??[]).some(c=>c.path===e.node.path&&c.data.m_Enabled!==0&&c.data.m_ShowMaskGraphic===0);
+      e.image.renderable = !this.hiddenMaskPaths.has(e.node.path);
       e.image.position.set(0);
       let iw = w,
         ih = h;
@@ -930,30 +939,36 @@ export class PrefabView extends Container {
         ? (s.m_fontSizeMax ?? s.m_fontSize ?? 32)
         : (s.m_fontSize ?? 32);
       const min = s.m_fontSizeMin ?? size;
-      e.tmpText.setText(
-        raw,
-        availableW,
-        size,
-        align,
-        undefined,
-        color(s.m_fontColor),
-      );
-      if (s.m_enableAutoSizing)
-        while (
-          size > min &&
-          (e.tmpText.measuredHeight > availableH ||
-            e.tmpText.measuredWidth > availableW)
-        ) {
-          size = Math.max(min, size - 0.5);
-          e.tmpText.setText(
-            raw,
-            availableW,
-            size,
-            align,
-            undefined,
-            color(s.m_fontColor),
-          );
-        }
+      const fillHex = color(s.m_fontColor);
+      const fallbackKey = this.tmpLibrary?.source.fallbackOrder?.join(",") ?? "";
+      const tmpKey = `${raw}\0${Math.round(availableW * 4)}\0${Math.round(availableH * 4)}\0${size}\0${min}\0${s.m_enableAutoSizing ? 1 : 0}\0${align}\0${fillHex}\0${fallbackKey}`;
+      if (e.lastTmpLayoutKey !== tmpKey) {
+        e.lastTmpLayoutKey = tmpKey;
+        e.tmpText.setText(
+          raw,
+          availableW,
+          size,
+          align,
+          undefined,
+          fillHex,
+        );
+        if (s.m_enableAutoSizing)
+          while (
+            size > min &&
+            (e.tmpText.measuredHeight > availableH ||
+              e.tmpText.measuredWidth > availableW)
+          ) {
+            size = Math.max(min, size - 0.5);
+            e.tmpText.setText(
+              raw,
+              availableW,
+              size,
+              align,
+              undefined,
+              fillHex,
+            );
+          }
+      }
       const y =
         s.m_VerticalAlignment === 512
           ? (availableH - e.tmpText.measuredHeight) / 2
@@ -1091,7 +1106,7 @@ export class PrefabView extends Container {
   }
   relocalize(except:readonly string[]=[]){
     this.applySourceStrings(except);
-    for(const entry of this.entries.values())if(entry.tmpText||entry.text)this.layoutVisual(entry);
+    for(const entry of this.entries.values())if(entry.tmpText||entry.text){entry.lastTmpLayoutKey=undefined;this.layoutVisual(entry);}
   }
   registerSprites(sprites:Record<string,UISprite>){Object.assign(this.manifest.ui,sprites);}
   async setSprite(path: string, spriteKey: string): Promise<void> {
@@ -1159,14 +1174,25 @@ export class PrefabView extends Container {
     rgba: { r: number; g: number; b: number; a?: number },
   ) {
     const entry = this.entries.get(path);
+    const nextA = rgba.a ?? 1;
+    const prev = entry?.textData?.m_fontColor;
+    if (
+      prev &&
+      prev.r === rgba.r &&
+      prev.g === rgba.g &&
+      prev.b === rgba.b &&
+      (entry?.tmpText?.alpha ?? entry?.text?.alpha ?? 1) === nextA
+    ) {
+      return;
+    }
     if (entry?.tmpText) {
-      entry.tmpText.alpha = rgba.a ?? 1;
+      entry.tmpText.alpha = nextA;
       entry.textData = { ...entry.textData, m_fontColor: { ...rgba } };
       this.layoutVisual(entry);
     }
     if (entry?.text) {
       entry.text.style.fill = color(rgba);
-      entry.text.alpha = rgba.a ?? 1;
+      entry.text.alpha = nextA;
       entry.textData = { ...entry.textData, m_fontColor: { ...rgba } };
     }
   }
