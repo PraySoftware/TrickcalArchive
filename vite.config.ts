@@ -1,11 +1,17 @@
 import {defineConfig} from 'vite';
 import {resolve,sep} from 'node:path';
-import {createReadStream,statSync,existsSync} from 'node:fs';
+import {createReadStream,statSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 export default defineConfig(()=>{
  const base=process.env.STORY_BASE_PATH??'/trickcal/';
  if(!base.startsWith('/')||base.startsWith('//')||!base.endsWith('/')||base.split('/').includes('..')||/[?#]/.test(base))throw Error('STORY_BASE_PATH must be an absolute mount path ending in /');
  const resources=process.env.TRICKCAL_RESOURCE_ROOT?resolve(process.env.TRICKCAL_RESOURCE_ROOT):undefined;
- return {base,server:{host:'127.0.0.1',port:5194,strictPort:true},build:{rollupOptions:{input:{site:resolve('index.html'),player:resolve('player.html'),probe:resolve('asset-probe.html')}}},plugins:[{name:'private-story-resources',configureServer(server){server.middlewares.use((req,res,next)=>{
+ const buildVersion=process.env.STORY_BUILD_VERSION||Date.now().toString(36);
+ return {base,server:{host:'127.0.0.1',port:5194,strictPort:true},build:{rollupOptions:{input:{site:resolve('index.html'),player:resolve('player.html'),probe:resolve('asset-probe.html')}}},plugins:[{name:'stamp-service-worker',closeBundle(){
+  const swPath=resolve('dist','sw.js');
+  if(!existsSync(swPath))return;
+  const source=readFileSync(swPath,'utf8').replaceAll('__BUILD_VERSION__',buildVersion).replaceAll('__BASE_PATH__',base);
+  writeFileSync(swPath,source,'utf8');
+ }},{name:'private-story-resources',configureServer(server){server.middlewares.use((req,res,next)=>{
   if(!resources||!req.url?.startsWith(base))return next();
   let rel:string;try{rel=decodeURIComponent(req.url.split('?')[0].slice(base.length))}catch{res.statusCode=400;res.end();return}
   if(!/^(data|media)\//.test(rel))return next();

@@ -5,6 +5,8 @@ import {Application} from 'pixi.js';
 import {StoryPlayer,buildEpisode,eventPath,type ChapterData,type StorySnapshot} from './engine/story.ts';
 import {progressEndUid,dialogueProgress} from './engine/progress.ts';
 import {clearEpisodeBookmark,isCompletedProgress,markEpisodeCompleted,recordRecentEpisode,saveEpisodeBookmark} from './engine/bookmarks.ts';
+import {resolvePlayerName} from './engine/player-profile.ts';
+import {registerGlobalCache} from './engine/global-cache.ts';
 import {AudioDirector} from './engine/audio.ts';
 import {dialogueVoiceKey} from './engine/dialogue-voice.ts';
 import {nativeChannelGains} from './engine/audio-mix.ts';
@@ -90,6 +92,8 @@ let loading=false,manualClock=params.has('manual'),initialEvent=true,speed=1,cha
 let stageTransport:ReturnType<typeof installStageMonitor>|undefined;
 const languages=new LanguageSettings((()=>{try{return localStorage.getItem(LANGUAGE_STORAGE_KEY);}catch{return null;}})());
 Object.assign(languages.value,launch.languages);
+const currentPlayerName=()=>resolvePlayerName(params.get('name'),undefined,languages.value.ui);
+void registerGlobalCache(import.meta.env.BASE_URL);
 const uiLocaleCache=new Map<TextLanguage,Promise<Record<string,string>>>();
 const chapterLocaleCache=new Map<string,Promise<Record<string,string>>>();
 const fullLocaleCache=new Map<TextLanguage,Promise<Record<string,string>>>();
@@ -288,7 +292,7 @@ function action(name:string,value?:unknown){
   else if(name==='history'){
     const entries=[...player.snapshot().history],s=player.snapshot();
     if(s.event&&s.text&&!entries.some(x=>x.uid===s.event!.Uid))entries.push({uid:s.event.Uid,text:s.text,sender:s.event.SenderName??''});
-    const resolved=resolveHistoryRows(entries,{events:player.episode.events,characters:player.episode.characters,texts,portraits:manifest.historyPortraits,charactersInfo:manifest.characters,playerName:params.get('name')||'教主',equippedSkins:costumes.selections()});
+    const resolved=resolveHistoryRows(entries,{events:player.episode.events,characters:player.episode.characters,texts,portraits:manifest.historyPortraits,charactersInfo:manifest.characters,playerName:currentPlayerName(),equippedSkins:costumes.selections()});
     historyDiagnostics=resolved.diagnostics;
     showPopup('history',{history:resolved.rows});
   }else if(name==='settings')showPopup('settings');
@@ -312,9 +316,10 @@ async function loadEpisode(uid:number){
     if(scene)await loadingScreen.randomizeHero();
     await prepareEpisode(uid);episodeId=uid;
     loadingScreen.update(.92,'scene');
-    popups?.destroy({children:true});progressUnsubscribe?.();progressUnsubscribe=undefined;scene?.destroy();player=new StoryPlayer(buildEpisode(data,uid,texts,chapter.episodes.find(e=>e.uid===uid)?.title));player.setSpeed(speed);player.setAutoDelay(changeSpeed);
+    const activeName=currentPlayerName();
+    popups?.destroy({children:true});progressUnsubscribe?.();progressUnsubscribe=undefined;scene?.destroy();player=new StoryPlayer(buildEpisode(data,uid,texts,chapter.episodes.find(e=>e.uid===uid)?.title),activeName);player.setSpeed(speed);player.setAutoDelay(changeSpeed);
     const epMeta=chapter.episodes.find(e=>e.uid===uid);
-    scene=new StoryScene({app,manifest,layout,player,onAction:action,playerName:params.get('name')||'教主',moveTable,bubbleTable,tmpFonts:storyFonts,emoticonTable,effectTable,transitionData,interactionData,titleAnimation,clearTextAnimation,infoAnimation,mindRevertAnimation,mindEffects,costumes,episodeOrder:epMeta?.order??(chapter.episodes.findIndex(e=>e.uid===uid)+1),onUISound:playUISound,affinityLevel:previewAffinityLevel(params.get('affinity')),reactionLevel:Number(params.get('reaction'))||1});
+    scene=new StoryScene({app,manifest,layout,player,onAction:action,playerName:activeName,moveTable,bubbleTable,tmpFonts:storyFonts,emoticonTable,effectTable,transitionData,interactionData,titleAnimation,clearTextAnimation,infoAnimation,mindRevertAnimation,mindEffects,costumes,episodeOrder:epMeta?.order??(chapter.episodes.findIndex(e=>e.uid===uid)+1),onUISound:playUISound,affinityLevel:previewAffinityLevel(params.get('affinity')),reactionLevel:Number(params.get('reaction'))||1});
     scene.audio.pause();scene.setBlocked(true);app.stage.addChild(loadingScreen.root);
     const [initVoice,initFallback]=voiceSourceMaps(languages.value.voice);
     scene.setVoiceSources(initVoice,false,initFallback);
@@ -380,7 +385,7 @@ async function loadEpisode(uid:number){
         if(dialogueSteps<2||e.Uid===startUid)return;
         if(!eventPath(player.episode,e.Uid).length)return;
         const nameKey=manifest.historyPortraits?.units[String(e.Sender)]?.nameKey;
-        const speaker=e.SenderName==='Player'?(params.get('name')||'教主'):(texts[String(e.SenderName)]??texts[String(nameKey)]??manifest.characters[String(e.Sender)]?.displayName??'');
+        const speaker=e.SenderName==='Player'?currentPlayerName():(texts[String(e.SenderName)]??texts[String(nameKey)]??manifest.characters[String(e.Sender)]?.displayName??'');
         const snippet=snap.plainText.replace(/\s+/g,' ').trim().slice(0,40);
         saveEpisodeBookmark(uid,{eventUid:e.Uid,progress,...(snippet?{snippet}:{}),...(speaker?{speaker}:{})});
         notifyParent({type:'trickcal-episode-state',episodeUid:uid,completed:false});

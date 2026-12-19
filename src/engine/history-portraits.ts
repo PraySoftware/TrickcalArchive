@@ -1,6 +1,7 @@
 import type {HistoryEntry} from './story.ts';
 import type {HistoryRow} from '../ui/history-row.ts';
 import {canSeekHistory,isHistoryEvent,type HistoryEvent} from './history-policy.ts';
+import {applyPlayerName} from './player-profile.ts';
 
 export interface HistoryPortraits {
   units:Record<string,{defaultSprite?:string;defaultSkinUid?:number;displayName?:string;color?:string;[key:string]:unknown}>;
@@ -24,7 +25,8 @@ export function resolveHistoryRows(entries:readonly HistoryEntry[],context:Histo
     if(!event){diagnostics.push({kind:'missing-history-event',uid:entry.uid,sender:0});continue;}
     if(!isHistoryEvent(event,entry.text))continue;
     const id=Number(event.Sender??0),name=event.SenderName??'',unit=context.portraits?.units[String(id)];
-    const row:HistoryRow={uid:entry.uid,text:entry.text,canSeek:canSeekHistory(event,entry.text),isMind:event.DialogueEventType===1,
+    const resolvedText=applyPlayerName(entry.text,context.playerName);
+    const row:HistoryRow={uid:entry.uid,text:resolvedText,canSeek:canSeekHistory(event,resolvedText),isMind:event.DialogueEventType===1,
       sender:name==='Player'?context.playerName:context.texts[name]??context.texts[String(unit?.nameKey)]??unit?.displayName??context.charactersInfo?.[String(id)]?.displayName??'',
       sameSender:Boolean(previous&&Number(previous.Sender??0)===id&&(previous.SenderName??'')===name)};
     if(event.Voice)row.voice=event.Voice;

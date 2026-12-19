@@ -20,6 +20,21 @@ import {
   type EpisodeBookmark,
 } from '../engine/bookmarks.ts';
 import {
+  defaultPlayerName,
+  hasPromptedPlayerName,
+  markPlayerNamePrompted,
+  MAX_PLAYER_NAME_LENGTH,
+  readStoredPlayerName,
+  resolvePlayerName,
+  sanitizePlayerName,
+  savePlayerName,
+} from '../engine/player-profile.ts';
+import {
+  clearGlobalCaches,
+  getGlobalCacheStats,
+  registerGlobalCache,
+} from '../engine/global-cache.ts';
+import {
   adjacentEpisodes,
   browserPreferences,
   buildDirectoryModel,
@@ -42,6 +57,7 @@ const SEARCH_PAGE_SIZE = 80;
 
 const root = document.querySelector<HTMLDivElement>('#site')!;
 const base = import.meta.env.BASE_URL;
+void registerGlobalCache(base);
 
 interface CopyPack {
   title: string;
@@ -89,6 +105,22 @@ interface CopyPack {
   resumeContinue: string;
   resumeRestart: string;
   resumeCancel: string;
+  profileBtnTitle: string;
+  profileWelcomeEyebrow: string;
+  profileWelcomeTitle: string;
+  profileEditTitle: string;
+  profileNameLabel: string;
+  profileNamePlaceholder: string;
+  profileNameHint: string;
+  profileSaveEnter: string;
+  profileSave: string;
+  profileSkipDefault: (def: string) => string;
+  cacheSectionTitle: string;
+  cacheLoading: string;
+  cacheSummary: (entries: number, media: number, data: number, mb: string | null) => string;
+  cacheUnsupported: string;
+  cacheClear: string;
+  cacheCleared: string;
 }
 
 const copy: Record<TextLanguage, CopyPack> = {
@@ -138,6 +170,22 @@ const copy: Record<TextLanguage, CopyPack> = {
     resumeContinue: '继续观看',
     resumeRestart: '从头观看',
     resumeCancel: '取消',
+    profileBtnTitle: '设置教主名字与全局缓存',
+    profileWelcomeEyebrow: '首次访问',
+    profileWelcomeTitle: '设置你的教主名字',
+    profileEditTitle: '教主称呼与全局缓存',
+    profileNameLabel: '玩家称呼（用于剧情对话与 {Player}）',
+    profileNamePlaceholder: '例如：教主',
+    profileNameHint: '留空将使用默认称呼“教主”，之后随时可在顶部修改。',
+    profileSaveEnter: '保存并进入',
+    profileSave: '保存设置',
+    profileSkipDefault: def => `暂用默认（${def}）`,
+    cacheSectionTitle: '全局跨页资源缓存',
+    cacheLoading: '正在统计已缓存资源…',
+    cacheSummary: (n, m, d, mb) => `已缓存 ${n} 项资源（媒体 ${m} · 数据 ${d}${mb ? ` · 约 ${mb} MB` : ''}），跨话/刷新自动复用`,
+    cacheUnsupported: '当前浏览器环境不支持 CacheStorage 离线缓存。',
+    cacheClear: '清除缓存',
+    cacheCleared: '缓存已清空，下次进入剧情将重新缓存。',
   },
   'zh-TW': {
     title: '劇情目錄',
@@ -185,6 +233,22 @@ const copy: Record<TextLanguage, CopyPack> = {
     resumeContinue: '繼續觀看',
     resumeRestart: '從頭觀看',
     resumeCancel: '取消',
+    profileBtnTitle: '設定教主名字與全域快取',
+    profileWelcomeEyebrow: '首次造訪',
+    profileWelcomeTitle: '設定你的教主名字',
+    profileEditTitle: '教主稱呼與全域快取',
+    profileNameLabel: '玩家稱呼（用於劇情對話與 {Player}）',
+    profileNamePlaceholder: '例如：教主',
+    profileNameHint: '留空將使用預設稱呼「教主」，之後隨時可在頂部修改。',
+    profileSaveEnter: '儲存並進入',
+    profileSave: '儲存設定',
+    profileSkipDefault: def => `暫用預設（${def}）`,
+    cacheSectionTitle: '全域跨頁資源快取',
+    cacheLoading: '正在統計已快取資源…',
+    cacheSummary: (n, m, d, mb) => `已快取 ${n} 項資源（媒體 ${m} · 資料 ${d}${mb ? ` · 約 ${mb} MB` : ''}），跨話/重新整理自動複用`,
+    cacheUnsupported: '目前瀏覽器環境不支援 CacheStorage 快取。',
+    cacheClear: '清除快取',
+    cacheCleared: '快取已清空，下次進入劇情將重新快取。',
   },
   en: {
     title: 'Story Archive',
@@ -232,6 +296,22 @@ const copy: Record<TextLanguage, CopyPack> = {
     resumeContinue: 'Resume',
     resumeRestart: 'Start from beginning',
     resumeCancel: 'Cancel',
+    profileBtnTitle: 'Player name & global cache',
+    profileWelcomeEyebrow: 'Welcome',
+    profileWelcomeTitle: 'Set your player name',
+    profileEditTitle: 'Player Name & Cache',
+    profileNameLabel: 'Display name in story dialogue ({Player})',
+    profileNamePlaceholder: 'e.g. Master',
+    profileNameHint: 'Leave blank to use the default name. You can change this anytime from the top bar.',
+    profileSaveEnter: 'Save & continue',
+    profileSave: 'Save',
+    profileSkipDefault: def => `Use default (${def})`,
+    cacheSectionTitle: 'Global cross-page cache',
+    cacheLoading: 'Inspecting cached assets…',
+    cacheSummary: (n, m, d, mb) => `${n} cached items (${m} media · ${d} data${mb ? ` · ~${mb} MB` : ''}) reused across episodes`,
+    cacheUnsupported: 'Persistent CacheStorage is unavailable in this browser context.',
+    cacheClear: 'Clear cache',
+    cacheCleared: 'Cache cleared. Assets will be re-cached on next playback.',
   },
   ja: {
     title: 'ストーリー一覧',
@@ -279,6 +359,22 @@ const copy: Record<TextLanguage, CopyPack> = {
     resumeContinue: '続きから見る',
     resumeRestart: '最初から見る',
     resumeCancel: 'キャンセル',
+    profileBtnTitle: '教主名の設定とグローバルキャッシュ',
+    profileWelcomeEyebrow: '初回設定',
+    profileWelcomeTitle: 'プレイヤー名を設定',
+    profileEditTitle: 'プレイヤー名とキャッシュ',
+    profileNameLabel: 'ストーリー内で表示される名前（{Player}）',
+    profileNamePlaceholder: '例：教主',
+    profileNameHint: '空欄の場合はデフォルト名を使用します。上部バーからいつでも変更できます。',
+    profileSaveEnter: '保存して進む',
+    profileSave: '保存',
+    profileSkipDefault: def => `デフォルトを使う（${def}）`,
+    cacheSectionTitle: 'グローバルキャッシュ',
+    cacheLoading: 'キャッシュを集計中…',
+    cacheSummary: (n, m, d, mb) => `${n} 件キャッシュ済み（メディア ${m} · データ ${d}${mb ? ` · 約 ${mb} MB` : ''}）`,
+    cacheUnsupported: 'この環境では CacheStorage を利用できません。',
+    cacheClear: 'キャッシュを消去',
+    cacheCleared: 'キャッシュを消去しました。',
   },
 };
 
@@ -369,7 +465,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-type IconKind = 'book' | 'search' | 'clear' | 'play' | 'check' | 'back' | 'prev' | 'next' | 'full';
+type IconKind = 'book' | 'search' | 'clear' | 'play' | 'check' | 'back' | 'prev' | 'next' | 'full' | 'user';
 const iconCache = new Map<IconKind, SVGSVGElement>();
 
 function iconSvg(kind: IconKind): SVGSVGElement {
@@ -421,6 +517,10 @@ function iconSvg(kind: IconKind): SVGSVGElement {
         break;
       case 'full':
         path('M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4');
+        break;
+      case 'user':
+        path('M10 3.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z');
+        path('M4.2 16.2c.6-2.7 2.8-4.2 5.8-4.2s5.2 1.5 5.8 4.2');
         break;
     }
     iconCache.set(kind, svg);
@@ -486,6 +586,16 @@ for (const kind of ['ui', 'story', 'voice'] as const) {
   selectors.push(select);
   languageBar.append(label);
 }
+
+const profileBtn = el('button', 'profile-btn');
+profileBtn.type = 'button';
+const profileBtnIcon = iconSvg('user');
+const profileBtnLabel = el('span', 'profile-btn-name');
+profileBtn.append(profileBtnIcon, profileBtnLabel);
+profileBtn.addEventListener('click', () => {
+  showProfileModal({onboarding: false});
+});
+languageBar.append(profileBtn);
 
 headerInner.append(brand, searchWrap, languageBar);
 header.append(headerInner);
@@ -629,6 +739,141 @@ function getActiveChapter(cat: CategoryGroup): ChapterGroup | undefined {
 function closeResumeModal() {
   activeModal?.remove();
   activeModal = undefined;
+}
+
+function showProfileModal(options: {onboarding: boolean; onDone?: () => void}) {
+  closeResumeModal();
+  const c = copy[prefs.ui];
+  const defName = defaultPlayerName(prefs.ui);
+  const storedName = readStoredPlayerName();
+
+  const backdrop = el('div', 'resume-backdrop');
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.setAttribute('aria-label', options.onboarding ? c.profileWelcomeTitle : c.profileEditTitle);
+
+  const card = el('div', 'resume-modal profile-modal');
+
+  const head = el('div', 'resume-head');
+  const titleBlock = el('div', 'resume-head-text');
+  if (options.onboarding) {
+    titleBlock.append(el('span', 'resume-eyebrow', c.profileWelcomeEyebrow));
+  }
+  titleBlock.append(el('h2', 'resume-heading', options.onboarding ? c.profileWelcomeTitle : c.profileEditTitle));
+  const closeBtn = el('button', 'resume-close');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', c.resumeCancel);
+  closeBtn.append(iconSvg('clear'));
+  head.append(titleBlock, closeBtn);
+
+  const form = el('form', 'profile-form');
+  const field = el('label', 'profile-field');
+  field.append(el('span', 'profile-field-label', c.profileNameLabel));
+  const input = el('input', 'profile-input');
+  input.type = 'text';
+  input.maxLength = MAX_PLAYER_NAME_LENGTH;
+  input.setAttribute('autocomplete', 'nickname');
+  input.placeholder = c.profileNamePlaceholder;
+  input.value = storedName ?? '';
+  field.append(input);
+  form.append(field, el('p', 'profile-hint', c.profileNameHint));
+
+  if (!options.onboarding) {
+    const cacheBox = el('div', 'cache-section');
+    const cacheHead = el('div', 'cache-head');
+    cacheHead.append(el('span', 'cache-title', c.cacheSectionTitle));
+    const clearCacheBtn = el('button', 'text-btn cache-clear-btn', c.cacheClear);
+    clearCacheBtn.type = 'button';
+    cacheHead.append(clearCacheBtn);
+    const cacheStatus = el('p', 'cache-status', c.cacheLoading);
+    cacheBox.append(cacheHead, cacheStatus);
+    form.append(cacheBox);
+
+    const refreshStats = () => {
+      void getGlobalCacheStats().then(stats => {
+        if (!backdrop.isConnected) return;
+        if (!stats.supported) {
+          cacheStatus.textContent = c.cacheUnsupported;
+          clearCacheBtn.disabled = true;
+          return;
+        }
+        const mb =
+          typeof stats.usageBytes === 'number' && stats.usageBytes > 0
+            ? (stats.usageBytes / (1024 * 1024)).toFixed(1)
+            : null;
+        cacheStatus.textContent = c.cacheSummary(stats.entries, stats.mediaEntries, stats.dataEntries, mb);
+        clearCacheBtn.disabled = stats.entries === 0;
+      });
+    };
+    refreshStats();
+
+    clearCacheBtn.addEventListener('click', () => {
+      clearCacheBtn.disabled = true;
+      void clearGlobalCaches().then(() => {
+        if (!backdrop.isConnected) return;
+        cacheStatus.textContent = c.cacheCleared;
+      });
+    });
+  }
+
+  const actions = el('div', 'resume-actions');
+  const secondaryBtn = el(
+    'button',
+    'resume-btn resume-btn--secondary',
+    options.onboarding ? c.profileSkipDefault(defName) : c.resumeCancel,
+  );
+  secondaryBtn.type = 'button';
+  const primaryBtn = el(
+    'button',
+    'resume-btn resume-btn--primary',
+    options.onboarding ? c.profileSaveEnter : c.profileSave,
+  );
+  primaryBtn.type = 'submit';
+  actions.append(secondaryBtn, primaryBtn);
+  form.append(actions);
+
+  card.append(head, form);
+  backdrop.append(card);
+
+  const finish = () => {
+    closeResumeModal();
+    updateProfileButton();
+    options.onDone?.();
+  };
+
+  const dismiss = () => {
+    if (options.onboarding) markPlayerNamePrompted();
+    finish();
+  };
+
+  backdrop.addEventListener('click', ev => {
+    if (ev.target === backdrop) dismiss();
+  });
+  closeBtn.addEventListener('click', dismiss);
+  secondaryBtn.addEventListener('click', dismiss);
+
+  form.addEventListener('submit', ev => {
+    ev.preventDefault();
+    const clean = sanitizePlayerName(input.value);
+    if (clean) savePlayerName(clean);
+    else if (options.onboarding) markPlayerNamePrompted();
+    else savePlayerName('');
+    finish();
+  });
+
+  const mountTarget = (document.fullscreenElement as HTMLElement | null) ?? root;
+  mountTarget.append(backdrop);
+  activeModal = backdrop;
+  input.focus();
+  input.select();
+}
+
+function updateProfileButton() {
+  const c = copy[prefs.ui];
+  const display = resolvePlayerName(null, undefined, prefs.ui);
+  profileBtnLabel.textContent = display;
+  profileBtn.title = c.profileBtnTitle;
+  profileBtn.setAttribute('aria-label', `${c.profileBtnTitle}: ${display}`);
 }
 
 function launchEpisode(
@@ -1362,6 +1607,7 @@ function render() {
     s.value = prefs[kind];
     s.previousElementSibling!.textContent = c[kind];
   }
+  updateProfileButton();
 
   renderCategoryTabs();
   renderWorkspace();
@@ -1451,7 +1697,10 @@ function showReplay(e: SiteEpisode, fullscreen = false, resumeEventUid?: number)
     base,
     e,
     selected,
-    resumeEventUid ? {eventUid: resumeEventUid, resume: true} : undefined,
+    {
+      ...(resumeEventUid ? {eventUid: resumeEventUid, resume: true} : {}),
+      playerName: readStoredPlayerName(),
+    },
   );
 
   playerHost.append(frame, bar);
@@ -1550,7 +1799,17 @@ async function load() {
     catalog = {...value, episodes: storyDirectoryEpisodes(value.episodes)};
     rebuildModel();
     render();
-    route();
+    const hasEpisodeParam = Boolean(new URLSearchParams(location.search).get('episode'));
+    if (!hasPromptedPlayerName()) {
+      if (hasEpisodeParam) {
+        showProfileModal({onboarding: true, onDone: route});
+      } else {
+        route();
+        showProfileModal({onboarding: true});
+      }
+    } else {
+      route();
+    }
   } catch (error) {
     statusLine.hidden = false;
     statusLine.textContent = copy[prefs.ui].fail;

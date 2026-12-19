@@ -293,6 +293,34 @@ select:focus-visible {
   outline: none;
 }
 
+.profile-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  max-width: 150px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 12.5px;
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.profile-btn:hover {
+  background: #dff0ca;
+  border-color: var(--accent);
+}
+
+.profile-btn-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* --- Category Tabs Bar --- */
 .category-bar {
   background: var(--surface);
@@ -1100,6 +1128,91 @@ select:focus-visible {
   background: var(--accent-strong);
 }
 
+/* --- Profile & Global Cache Modal --- */
+.profile-modal {
+  max-width: 440px;
+}
+
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.profile-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profile-field-label {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.profile-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: 15px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.profile-input:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px rgba(86, 142, 34, 0.14);
+  outline: none;
+}
+
+.profile-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+.cache-section {
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cache-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cache-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.cache-clear-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cache-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
 .play-cue {
   width: 32px;
   height: 32px;
@@ -1463,6 +1576,13 @@ select:focus-visible {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
+  }
+
+  .profile-btn {
+    grid-column: 1 / -1;
+    max-width: none;
+    justify-content: center;
+    height: 34px;
   }
 
   .lang-field {

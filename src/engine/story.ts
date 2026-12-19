@@ -4,6 +4,7 @@ import {getTextMotion,textMotionTiming} from './text-motion.ts';
 import {AutoAdvanceClock} from './auto-advance.ts';
 import {MindController,appendMindHistory,type MindTransition} from './mind.ts';
 import {canSeekHistory} from './history-policy.ts';
+import {applyPlayerName} from './player-profile.ts';
 export type {TextPresentationState,RetiringPresentation} from './text-presentation.ts';
 
 export interface DialogueEvent {
@@ -113,8 +114,16 @@ export class StoryPlayer {
   private voiceReplayVersion=0;
   private presentation?:TextPresentation;
   private retiringPresentations:RetiringPresentation[]=[];
+  private playerName='教主';
   readonly mind:MindController<DialogueEvent>;
-  constructor(episode:StoryEpisode){this.episode=episode;this.mind=new MindController(episode.events);}
+  constructor(episode:StoryEpisode,playerName='教主'){this.episode=episode;this.playerName=playerName||'教主';this.mind=new MindController(episode.events);}
+  private localizeText(raw:string):string{return applyPlayerName(raw,this.playerName);}
+  setPlayerName(name:string){
+    const next=name||'教主';
+    if(next===this.playerName)return;
+    this.playerName=next;
+    this.setTexts(this.episode.texts);
+  }
   replaceRows(rows:Pick<StoryEpisode,'events'|'characters'>){
     this.episode.events=rows.events;this.episode.characters=rows.characters;
     this.mind.replaceEvents(rows.events);
@@ -141,7 +150,7 @@ export class StoryPlayer {
     this.mind.setCurrent(this.event,{reset:discontinuous,previous});
     if(!this.event){this.phase='ended';this.text='';this.plain='';this.letters=[];this.emit();return;}
     const key=this.event.TextIndex;
-    this.text=key?(this.episode.texts[key]??`[缺少文本：${key}]`):'';
+    this.text=key?this.localizeText(this.episode.texts[key]??`[缺少文本：${key}]`):'';
     this.plain=plainText(this.text);this.letters=graphemes(this.plain);
     if(this.event.TextType===5||this.event.TextType===6){this.presentation=new TextPresentation(this.event.TextType===6?'info':'title');this.revealed=this.letters.length;this.phase='waiting';}
     else{
@@ -164,7 +173,7 @@ export class StoryPlayer {
     const history:HistoryEntry[]=[];
     const recorded=new Set<number>();
     for(const event of prior){
-      const text=event.TextIndex?(this.episode.texts[event.TextIndex]??''):'';
+      const text=event.TextIndex?this.localizeText(this.episode.texts[event.TextIndex]??''):'';
       if(plainText(text)&&!recorded.has(event.Uid)){
         history.push({uid:event.Uid,text,sender:event.SenderName??''});
         recorded.add(event.Uid);
@@ -188,10 +197,10 @@ export class StoryPlayer {
   setTexts(texts:Record<string,string>){
     const ratio=this.letters.length?this.revealed/this.letters.length:1;
     this.episode.texts=texts;
-    this.text=this.event?.TextIndex?(texts[this.event.TextIndex]??`[${this.event.TextIndex}]`):'';
+    this.text=this.event?.TextIndex?this.localizeText(texts[this.event.TextIndex]??`[${this.event.TextIndex}]`):'';
     this.plain=plainText(this.text);this.letters=graphemes(this.plain);
     this.revealed=this.phase==='typing'?Math.min(1,ratio)*this.letters.length:this.letters.length;
-    this.history=this.history.map(h=>({...h,text:texts[this.episode.events[String(h.uid)]?.TextIndex]??h.text}));
+    this.history=this.history.map(h=>({...h,text:this.localizeText(texts[this.episode.events[String(h.uid)]?.TextIndex]??h.text)}));
     this.emit();
   }
   setAutoDelay(seconds:number){if(Number.isFinite(seconds)&&seconds>=0)this.autoDelay=seconds;}
@@ -222,13 +231,13 @@ export class StoryPlayer {
     return (this.event.Branchs??[]).flatMap((target,slot)=>{
       if(target<=0)return [];
       const key=this.event!.BranchTexts?.[slot]??'';
-      return [{slot,target,key,text:this.episode.texts[key]??key}];
+      return [{slot,target,key,text:this.localizeText(this.episode.texts[key]??key)}];
     });
   }
   private record(){
     if(this.event&&this.plain&&!this.recorded.has(this.event.Uid)){
       const shown=appendMindHistory(this.history.map(h=>this.episode.events[String(h.uid)]),this.event);
-      this.history=shown.map(e=>({uid:e.Uid,text:e.TextIndex?(this.episode.texts[e.TextIndex]??''):'',sender:e.SenderName??''}));
+      this.history=shown.map(e=>({uid:e.Uid,text:e.TextIndex?this.localizeText(this.episode.texts[e.TextIndex]??''):'',sender:e.SenderName??''}));
       this.recorded=new Set(this.history.map(h=>h.uid));
     }
   }

@@ -110,7 +110,7 @@ export function playerURL(
   base: string,
   entry: SiteEpisode,
   prefs: LanguagePreferences,
-  options?: {eventUid?: number; resume?: boolean},
+  options?: {eventUid?: number; resume?: boolean; playerName?: string | null},
 ) {
   const p = new URLSearchParams({
     episode: String(entry.uid),
@@ -121,6 +121,9 @@ export function playerURL(
   if (options?.eventUid && Number.isSafeInteger(options.eventUid) && options.eventUid > 0) {
     p.set('event', String(options.eventUid));
     if (options.resume) p.set('resume', '1');
+  }
+  if (options?.playerName && options.playerName.trim()) {
+    p.set('name', options.playerName.trim());
   }
   return base.replace(/\/?$/, '/') + 'player.html?' + p;
 }

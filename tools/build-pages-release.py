@@ -29,7 +29,7 @@ def build(dist,pack,out):
   target=out/destination;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,target)
  (out/'404.html').write_text('<!doctype html><meta charset="utf-8"><title>404</title><h1>Not found</h1>',encoding='utf-8')
  (out/'_redirects').write_text('/ /trickcal/ 308\n/trickcal /trickcal/ 308\n/trickcal/player.html /trickcal/player 200\n/trickcal/asset-probe.html /trickcal/asset-probe 200\n',encoding='utf-8')
- (out/'_headers').write_text("/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Content-Security-Policy: frame-ancestors 'self'; object-src 'none'; base-uri 'self'\n/trickcal/\n  Cache-Control: no-cache\n/trickcal/player*\n  Cache-Control: no-cache\n/trickcal/asset-probe*\n  Cache-Control: no-cache\n/trickcal/data/*\n  Cache-Control: no-cache\n/trickcal/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n",encoding='utf-8')
+ (out/'_headers').write_text("/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Content-Security-Policy: frame-ancestors 'self'; object-src 'none'; base-uri 'self'\n/trickcal/\n  Cache-Control: no-cache\n/trickcal/sw.js\n  Cache-Control: no-cache\n/trickcal/player*\n  Cache-Control: no-cache\n/trickcal/asset-probe*\n  Cache-Control: no-cache\n/trickcal/data/*\n  Cache-Control: no-cache\n/trickcal/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n",encoding='utf-8')
  (out/'_routes.json').write_text(json.dumps({'version':1,'include':['/trickcal/media/*'],'exclude':[]}),encoding='utf-8')
  return {'files':len(files),'episodes':len(catalog['episodes'])}
 
