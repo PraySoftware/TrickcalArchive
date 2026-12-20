@@ -5,6 +5,7 @@ import {
   NineSlicePlane,
   TilingSprite,
   Text,
+  TextMetrics,
   Graphics,
   Rectangle,
   Texture,
@@ -76,6 +77,8 @@ export interface UIManifest {
   uiSdfs?: Record<string, UISdfAsset>;
   sdfRendering?: "shader" | "source-sprite";
   fontFamilies?: Record<string, string>;
+  /** Repeated card layouts can measure canvas labels without rasterizing every trial size. */
+  measureCanvasLabels?: boolean;
   [key: string]: unknown;
 }
 type Entry = {
@@ -98,6 +101,7 @@ type Entry = {
   rawUV?: {x:number;y:number;width:number;height:number};
   textEffect?: {settings:Record<string,any>;enabled:boolean;start?:number};
   lastTmpLayoutKey?: string;
+  canvasLayout?: {styleID:number; text:string; w:number; h:number; width:number; height:number};
   preferredWidth?: number;
   preferredHeight?: number;
   minimumWidth?:number;
@@ -609,8 +613,8 @@ export class PrefabView extends Container {
           height = layoutTmpText(this.tmpLibrary, e.rawText ?? "", {...options,width:root?1e8:e.width>1?e.width:1e8}).measuredHeight;
       }
       if (e.text) {
-        width = e.text.text ? e.text.width : 0;
-        height = e.text.text ? e.text.height : 0;
+        width = e.text.text ? (e.canvasLayout?.width ?? e.text.width) : 0;
+        height = e.text.text ? (e.canvasLayout?.height ?? e.text.height) : 0;
       }
       width = Math.max(
         element?.m_MinWidth ?? 0,
@@ -986,6 +990,39 @@ export class PrefabView extends Container {
         bottom = m.w ?? 0;
       const availableW = Math.max(1, w - left - right),
         availableH = Math.max(0, h - top - bottom);
+      if (this.manifest.measureCanvasLabels) {
+        const label = e.text, style = label.style;
+        const cached = e.canvasLayout;
+        if (cached && cached.styleID === style.styleID && cached.text === label.text &&
+            cached.w === w && cached.h === h) return;
+        style.wordWrapWidth = availableW;
+        // Text.width / height draw a new texture on each fontSize change.
+        // Measure on the shared canvas instead, then draw once at render time.
+        const measure = (size: number) => {
+          style.fontSize = size;
+          const metrics = TextMetrics.measureText(label.text || " ", style);
+          return {width: Math.ceil(metrics.width) * Math.abs(label.scale.x),
+                  height: Math.ceil(metrics.height) * Math.abs(label.scale.y)};
+        };
+        const max = (s.m_enableAutoSizing ? s.m_fontSizeMax : undefined) ?? s.m_fontSize ?? 32;
+        const min = s.m_enableAutoSizing ? s.m_fontSizeMin ?? max : max;
+        let size = measure(max);
+        if (max > min && (size.width > availableW || size.height > availableH)) {
+          let lo = 1, hi = Math.ceil((max - min) * 2);
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            const trial = measure(max - mid / 2);
+            if (trial.width > availableW || trial.height > availableH) lo = mid + 1;
+            else hi = mid;
+          }
+          size = measure(Math.max(min, max - lo / 2));
+        }
+        e.canvasLayout = {styleID: style.styleID, text: label.text, w, h, ...size};
+        const ax = s.m_HorizontalAlignment === 2 ? 0.5 : s.m_HorizontalAlignment === 4 ? 1 : 0;
+        const ay = s.m_VerticalAlignment === 512 ? 0.5 : s.m_VerticalAlignment === 1024 ? 1 : 0;
+        label.position.set(left + ax * (availableW - size.width), top + ay * (availableH - size.height));
+        return;
+      }
       e.text.style.wordWrapWidth = availableW;
       e.text.style.fontSize = s.m_fontSize ?? 32;
       if (s.m_enableAutoSizing) {
@@ -1019,9 +1056,10 @@ export class PrefabView extends Container {
     return this.entries.get(path)?.view;
   }
   /** Apply a full source clip sample together, so layout cannot reset animated transforms midway. */
-  applyAnimation(samples:readonly AnimationSample[],clock=0){
+  applyAnimation(samples:readonly AnimationSample[],clock=0,isolatedImageSizes=false){
     let layoutChanged=false;
     const translated=new Set<Entry>();
+    const resized=new Set<Entry>();
     for(const s of samples){
       const e=this.entries.get(s.path);if(!e)continue;
       if(s.property.startsWith('m_AnchoredPosition.')){
@@ -1037,7 +1075,12 @@ export class PrefabView extends Container {
       }else if(s.property.startsWith('m_SizeDelta.')){
         const axis=s.property.slice(-1) as 'x'|'y';
         if((e.rect.m_SizeDelta?.[axis]??0)===s.value)continue;
-        e.rect.m_SizeDelta={x:0,y:0,...e.rect.m_SizeDelta,[axis]:s.value};layoutChanged=true;
+        e.rect.m_SizeDelta={x:0,y:0,...e.rect.m_SizeDelta,[axis]:s.value};
+        // A decorative leaf outside layout groups cannot affect sibling geometry.
+        if(isolatedImageSizes && e.image && !e.rect.m_Children?.length){
+          translated.add(e);
+          resized.add(e);
+        }else layoutChanged=true;
       }else if(s.property.startsWith('m_Pivot.')){
         const axis=s.property.slice(-1) as 'x'|'y';
         if((e.rect.m_Pivot?.[axis]??.5)===s.value)continue;
@@ -1049,6 +1092,11 @@ export class PrefabView extends Container {
       const parent=this.entries.get(parentPath(e.node.path));
       const r=resolveRect(e.rect,parent?.width??this.screenWidth,parent?.height??this.screenHeight);
       e.view.position.set(r.x+r.pivotX,r.y+r.pivotY);
+      if(resized.has(e)){
+        e.width=r.width;e.height=r.height;
+        e.view.pivot.set(r.pivotX,r.pivotY);
+        this.layoutVisual(e);
+      }
     }
     const dirty=new Set<Entry>();
     const quaternions=new Map<Entry,{x:number;y:number;z:number;w:number}>();
@@ -1254,12 +1302,16 @@ export class PrefabView extends Container {
     ]);
   }
   override destroy(options?: boolean | IDestroyOptions) {
-    for (const entry of this.entries.values())
+    for (const entry of this.entries.values()) {
+      // Pixi Text owns its raster canvas. The texture:false policy below
+      // protects shared sprite atlases but would also retain every ticket label.
+      if (entry.text && !entry.text.destroyed) entry.text.destroy();
       if (entry.spine) {
         entry.spine.autoUpdate = false;
         entry.spine.state.clearListeners();
         entry.spine.state.clearTracks();
       }
+    }
     this.entries.clear();
     super.destroy(
       typeof options === "object"

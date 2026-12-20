@@ -88,6 +88,7 @@ class Builder:
         self.base = read(self.prepared / 'data/manifest.json')
         self.locales = {v: read(self.prepared / f'data/locales/{v}.json') for v in ['zh-CN', 'zh-TW', 'en', 'ja']}
         self.heroes, self.npcs = [read(self.cn / f'tables/{n}.json.gz') for n in ['HeroInfo', 'NPCInfo']]
+        self.pets = read(self.cn / 'tables/PetInfo.json.gz')
         self.skins = read(self.cn / 'normalized/AllSkinInfo.json.gz')
         self.blending = flatten_blending(read(self.cn / 'tables/SpineAnimationBlending.json.gz'))
         recovery = getattr(args, 'source_recovery', None)
@@ -496,6 +497,16 @@ class Builder:
         for kind, key in self.refs[eid]:
             if kind.startswith('Voice_'):
                 continue
+            # The Mayor chapter's numbered dialoguecut files are cubemaps.
+            # Its 2D CGs are named animations in a single theater skeleton.
+            if kind == 'CG' and re.fullmatch(r'CG_GlobalEvent02_[0-9]{2}', key):
+                asset = self.actor('spine/outgame/theme_theater/dialoguecut/cg_globalevent02_skeletondata')
+                manifest['actors'][asset['id']] = asset
+                manifest['sharedCG'][key] = {'assetId': asset['id'], 'senderResources': self.reaction_speakers['heroes']}
+                # These three cuts use the unsuffixed animation in the source skeleton.
+                loop = key if key[-2:] in ('02', '04', '09') else key + '_Idle'
+                requirements.append({'asset': asset['id'], 'animation': loop})
+                continue
             if key in supplemental_cg and kind in ['CG','CG_Spine']:
                 rec=supplemental_cg[key];asset=self.import_actor(rec['actor'],self.root/rec['preparedRoot'])
                 manifest['actors'][asset['id']]=asset
@@ -516,6 +527,14 @@ class Builder:
                         continue
                     raise
             elif kind in ['Character', 'CG_Spine']:
+                # Type 0 pet placeholders have no standing skeleton. Validate
+                # every occurrence below, and keep the visible type 6/7 actors.
+                if kind == 'Character' and key.startswith('0:') and key.endswith(':UNRESOLVED') and key.split(':')[1] in self.pets:
+                    continue
+                # The fantasy costume intro leaves an unbound monster at
+                # zero scale throughout. Visible instances still fail below.
+                if kind == 'Character' and key == '4:152201:Normal:UNRESOLVED':
+                    continue
                 roots = self.resolutions.get((kind, key), [])
                 resolved = [self.actor(root, kind, key) for root in roots]
                 signatures = {(a['skeletonUrl'], a['atlasUrl'], a['unitySkeletonScale']) for a in resolved}
@@ -567,6 +586,9 @@ class Builder:
                 source_skin=(f.get('SkinKeys') or [None]*7)[slot] or 'Normal'
                 aid = actor_by_variant.get(json.dumps([typ,int(uid),source_skin],separators=(',',':')))
                 if not aid:
+                    if ((typ == 0 and str(uid) in self.pets) or (typ == 4 and uid == 152201)) and f['Scale'][slot] == 0:
+                        manifest['actorVariants'][json.dumps([typ,int(uid),source_skin],separators=(',',':'))] = ''
+                        continue
                     row = self.npcs.get(str(uid))
                     if row and not row[5] and float((f.get('Scale') or [0]*7)[slot]) == 0:
                         manifest['characters'][str(uid)] = {'assetId': '', 'displayName': self.locales['zh-CN'].get(row[2], row[2]), 'color': '#' + str(row[6]).lstrip('#')}

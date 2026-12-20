@@ -51,6 +51,16 @@ test("native CrossLtoR starts beyond screen and crosses in source units with fli
         assert.equal(a.node.x, flip ? -3000 : 3000);
     }
 });
+test("CrossBtoT follows the vertical axis and respects flip and custom duration", () => {
+    for (const flip of [false, true]) {
+        const a = setup();
+        a.t.start(0, [{ key: "CrossBtoT", flip, duration: 2 }]);
+        assert.equal(a.node.y, flip ? 3000 : -3000);
+        a.t.tick(2);
+        assert.equal(a.node.y, flip ? -3000 : 3000);
+        assert.equal(a.node.x, 382);
+    }
+});
 test("native BouncyMove has four relative 20-unit legs and returns to its parent anchor", () => {
     const a = setup();
     a.t.start(0, [{ key: "BouncyMove" }]);

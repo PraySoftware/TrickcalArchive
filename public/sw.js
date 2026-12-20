@@ -127,7 +127,9 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  if (rel === 'data/test-catalog.json') {
+  // Vite keeps the same build identifier while the theater pack is regenerated.
+  if (rel === 'data/test-catalog.json' ||
+      (VERSION_TAG === 'dev' && (rel === 'data/story-ui.json' || rel === 'data/story-prefabs.json'))) {
     event.respondWith(networkFirst(DATA_CACHE, request, event));
     return;
   }

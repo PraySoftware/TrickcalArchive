@@ -1,4 +1,5 @@
 import {preparedAudioBlob,preparedAudioBytes,preparedAudioURL} from './prepared-media.ts';
+import {measureVoiceNormalizationGain} from './voice-loudness.ts';
 export interface AudioPort extends EventTarget {
   src:string;volume:number;loop:boolean;currentTime:number;duration:number;
   sourceKey?:string;sourceUrl?:string;
@@ -13,6 +14,15 @@ export interface SfxAudioBufferLike {
   getChannelData?(channel:number):Float32Array;
 }
 export interface SfxGainNodeLike { gain:{value:number}; connect(dest:unknown):void; disconnect():void; }
+export interface SfxDynamicsCompressorLike {
+  readonly threshold:{value:number};
+  readonly knee:{value:number};
+  readonly ratio:{value:number};
+  readonly attack:{value:number};
+  readonly release:{value:number};
+  connect(dest:unknown):void;
+  disconnect():void;
+}
 export interface SfxBufferSourceLike {
   buffer:SfxAudioBufferLike|null; loop:boolean; loopStart?:number; loopEnd?:number; onended:(()=>void)|null;
   connect(dest:unknown):void; disconnect():void;
@@ -26,6 +36,11 @@ export interface SfxAudioContextLike {
   decodeAudioData(data:ArrayBuffer):Promise<SfxAudioBufferLike>;
   createBufferSource():SfxBufferSourceLike;
   createGain():SfxGainNodeLike;
+  createDynamicsCompressor?():SfxDynamicsCompressorLike;
+}
+export interface WebAudioPortOptions {
+  /** Apply real-time active-speech loudness equalization and route through the voice safety limiter. */
+  normalizeLoudness?:boolean;
 }
 /** Trim MP3 encoder priming/padding silence (capped conservatively) for gapless WebAudio BGM loops. */
 export function detectGaplessLoopBounds(buffer:SfxAudioBufferLike):{start:number;end:number}{
@@ -55,18 +70,22 @@ export function detectGaplessLoopBounds(buffer:SfxAudioBufferLike):{start:number
   const start=first/sr,end=(last+1)/sr;
   return end-start>0.05?{start,end}:{start:0,end:duration};
 }
-/** Decodes each SFX/BGM clip once into an AudioBuffer for zero-fetch polyphonic SFX and gapless BGM loops. */
+/** Decodes SFX, BGM, and voice clips into WebAudio buffers for polyphonic SFX, gapless BGM loops, and loudness-equalized voices. */
 export class WebAudioSfxPool {
   private ctx:SfxAudioContextLike|null=null;
   private decoded=new Map<string,SfxAudioBufferLike>();
   private loopBounds=new WeakMap<SfxAudioBufferLike,{start:number;end:number}>();
+  private voiceGains=new WeakMap<SfxAudioBufferLike,number>();
+  private voiceGainByUrl=new Map<string,number>();
+  private voiceLimiter:SfxDynamicsCompressorLike|null=null;
   private decoding=new Map<string,Promise<SfxAudioBufferLike>>();
   private activePorts=new Set<WebAudioSfxPort>();
   private interrupted=false;
+  private maxDecodedBuffers:number;
   private createContext:()=>SfxAudioContextLike|null;
   private fetchBytes?:(url:string)=>Promise<ArrayBuffer>;
-  constructor(createContext:()=>SfxAudioContextLike|null,fetchBytes?:(url:string)=>Promise<ArrayBuffer>){
-    this.createContext=createContext;this.fetchBytes=fetchBytes;
+  constructor(createContext:()=>SfxAudioContextLike|null,fetchBytes?:(url:string)=>Promise<ArrayBuffer>,maxDecodedBuffers=48){
+    this.createContext=createContext;this.fetchBytes=fetchBytes;this.maxDecodedBuffers=Math.max(4,maxDecodedBuffers);
   }
   context():SfxAudioContextLike|null{
     if(!this.ctx){
@@ -109,19 +128,65 @@ export class WebAudioSfxPool {
     if(!bounds){bounds=detectGaplessLoopBounds(buffer);this.loopBounds.set(buffer,bounds);}
     return bounds;
   }
-  getCached(url:string){return this.decoded.get(url);}
+  hasVoiceLimiter():boolean{
+    const ctx=this.context();
+    return Boolean(this.voiceLimiter||(ctx&&typeof ctx.createDynamicsCompressor==='function'));
+  }
+  /** Shared voice bus destination guarded by a gentle safety limiter to prevent digital clipping. */
+  voiceDestination():unknown{
+    const ctx=this.context();
+    if(!ctx)return null;
+    if(!this.voiceLimiter&&typeof ctx.createDynamicsCompressor==='function'){
+      const comp=ctx.createDynamicsCompressor();
+      comp.threshold.value=-2;
+      comp.knee.value=6;
+      comp.ratio.value=12;
+      comp.attack.value=0.002;
+      comp.release.value=0.08;
+      comp.connect(ctx.destination);
+      this.voiceLimiter=comp;
+    }
+    return this.voiceLimiter??ctx.destination;
+  }
+  getVoiceLoudnessGain(url:string,buffer:SfxAudioBufferLike):number{
+    const byBuf=this.voiceGains.get(buffer);
+    if(byBuf!==undefined)return byBuf;
+    const byUrl=this.voiceGainByUrl.get(url);
+    if(byUrl!==undefined){this.voiceGains.set(buffer,byUrl);return byUrl;}
+    const gain=measureVoiceNormalizationGain(buffer,{hasLimiter:this.hasVoiceLimiter()});
+    this.voiceGains.set(buffer,gain);
+    this.voiceGainByUrl.set(url,gain);
+    return gain;
+  }
+  private evictDecodedIfNeeded(){
+    if(this.decoded.size<=this.maxDecodedBuffers)return;
+    const pinned=new Set<string>();
+    for(const port of this.activePorts)pinned.add(port.src);
+    for(const key of this.decoded.keys()){
+      if(this.decoded.size<=this.maxDecodedBuffers)break;
+      if(!pinned.has(key))this.decoded.delete(key);
+    }
+  }
+  getCached(url:string){
+    const hit=this.decoded.get(url);
+    if(hit){this.decoded.delete(url);this.decoded.set(url,hit);}
+    return hit;
+  }
   decode(url:string):Promise<SfxAudioBufferLike>{
-    const hit=this.decoded.get(url);if(hit)return Promise.resolve(hit);
+    const hit=this.getCached(url);if(hit)return Promise.resolve(hit);
     const pending=this.decoding.get(url);if(pending)return pending;
     const ctx=this.context();if(!ctx)return Promise.reject(new Error('AudioContext unavailable'));
     const task=(async()=>{
       const bytes=await this.loadBytes(url);
       const buffer=await ctx.decodeAudioData(bytes);
+      this.decoded.delete(url);
       this.decoded.set(url,buffer);
+      this.evictDecodedIfNeeded();
       return buffer;
     })();
     this.decoding.set(url,task);
-    void task.catch(()=>{if(this.decoding.get(url)===task)this.decoding.delete(url);});
+    const clear=()=>{if(this.decoding.get(url)===task)this.decoding.delete(url);};
+    void task.then(clear,clear);
     return task;
   }
   private async loadBytes(url:string):Promise<ArrayBuffer>{
@@ -131,11 +196,14 @@ export class WebAudioSfxPool {
     const response=await fetch(url);if(!response.ok)throw new Error('HTTP '+response.status);
     return response.arrayBuffer();
   }
-  createPort(url:string):AudioPort{return new WebAudioSfxPort(this,url);}
+  createPort(url:string,options?:WebAudioPortOptions):AudioPort{return new WebAudioSfxPort(this,url,options);}
 }
 class WebAudioSfxPort extends EventTarget implements AudioPort {
   src:string;
   private _volume=1;
+  private loudnessGain=1;
+  private readonly normalizeLoudness:boolean;
+  private metadataSent=false;
   loop=false;
   private _currentTime=0;
   duration=0;
@@ -150,7 +218,10 @@ class WebAudioSfxPort extends EventTarget implements AudioPort {
   private loopEnd=0;
   private playToken=0;
   private pool:WebAudioSfxPool;
-  constructor(pool:WebAudioSfxPool,url:string){super();this.pool=pool;this.src=url;}
+  constructor(pool:WebAudioSfxPool,url:string,options?:WebAudioPortOptions){
+    super();this.pool=pool;this.src=url;this.normalizeLoudness=Boolean(options?.normalizeLoudness);
+  }
+  get appliedLoudnessGain(){return this.loudnessGain;}
   get currentTime(){
     const ctx=this.pool.context();
     if(!this.paused&&this.source&&ctx){
@@ -166,7 +237,7 @@ class WebAudioSfxPort extends EventTarget implements AudioPort {
   set currentTime(seconds:number){this.offset=this._currentTime=Math.max(0,seconds);}
   seekPaused(seconds:number){this.offset=this._currentTime=Math.max(0,seconds);}
   get volume(){return this._volume;}
-  set volume(value:number){this._volume=value;if(this.gainNode)this.gainNode.gain.value=value;}
+  set volume(value:number){this._volume=value;if(this.gainNode)this.gainNode.gain.value=value*this.loudnessGain;}
   private detach(){
     if(this.source){const s=this.source;this.source=null;s.onended=null;try{s.stop();}catch{/* already stopped */}try{s.disconnect();}catch{/* ignore */}}
     if(this.gainNode){try{this.gainNode.disconnect();}catch{/* ignore */}this.gainNode=null;}
@@ -174,6 +245,7 @@ class WebAudioSfxPort extends EventTarget implements AudioPort {
   private startBuffer(ctx:SfxAudioContextLike,buffer:SfxAudioBufferLike,token:number){
     if(token!==this.playToken||this.paused||this.ended)return;
     this.duration=buffer.duration;this.readyState=4;
+    if(!this.metadataSent){this.metadataSent=true;this.dispatchEvent(new Event('loadedmetadata'));}
     if(!this.loop&&this.offset>=buffer.duration){
       this.ended=true;this.paused=true;this._currentTime=buffer.duration;this.pool.unregisterPort(this);this.dispatchEvent(new Event('ended'));return;
     }
@@ -190,8 +262,10 @@ class WebAudioSfxPort extends EventTarget implements AudioPort {
       startOffset=span>0?bounds.start+(Math.max(0,this.offset-bounds.start)%span):bounds.start;
       this.offset=this._currentTime=startOffset;
     }
-    gain.gain.value=this._volume;
-    source.connect(gain);gain.connect(ctx.destination);
+    this.loudnessGain=this.normalizeLoudness?this.pool.getVoiceLoudnessGain(this.src,buffer):1;
+    gain.gain.value=this._volume*this.loudnessGain;
+    const dest=this.normalizeLoudness?(this.pool.voiceDestination()??ctx.destination):ctx.destination;
+    source.connect(gain);gain.connect(dest);
     this.source=source;this.gainNode=gain;this.startedAt=ctx.currentTime;
     this.pool.registerPort(this);
     source.onended=()=>{
@@ -236,7 +310,13 @@ class WebAudioSfxPort extends EventTarget implements AudioPort {
       return Promise.resolve();
     }
     return (async()=>{
-      const buffer=cached??await this.pool.decode(this.src);
+      let buffer:SfxAudioBufferLike;
+      try{
+        buffer=cached??await this.pool.decode(this.src);
+      }catch(error){
+        if(token===this.playToken&&!this.paused&&!this.ended)this.dispatchEvent(new Event('error'));
+        throw error;
+      }
       if(token!==this.playToken||this.paused||this.ended)return;
       if(ctx.state==='suspended'||ctx.state==='interrupted')await ctx.resume();
       this.startBuffer(ctx,buffer,token);
@@ -253,7 +333,7 @@ class WebAudioSfxPort extends EventTarget implements AudioPort {
   }
 }
 let sharedSfxPool:WebAudioSfxPool|null|undefined;
-function defaultWebAudioSfxPool():WebAudioSfxPool|null{
+export function getSharedWebAudioSfxPool():WebAudioSfxPool|null{
   if(sharedSfxPool!==undefined)return sharedSfxPool;
   const Ctor=(globalThis as {AudioContext?:new()=>SfxAudioContextLike;webkitAudioContext?:new()=>SfxAudioContextLike}).AudioContext
     ??(globalThis as {webkitAudioContext?:new()=>SfxAudioContextLike}).webkitAudioContext;
@@ -289,7 +369,7 @@ export class AudioDirector {
   constructor(sources:Record<string,string>,factory?:()=>AudioPort,sfxPool?:WebAudioSfxPool|null){
     this.sources=sources;
     this.factory=factory??(()=>new Audio());
-    this.sfxPool=sfxPool!==undefined?sfxPool:(factory?null:defaultWebAudioSfxPool());
+    this.sfxPool=sfxPool!==undefined?sfxPool:(factory?null:getSharedWebAudioSfxPool());
   }
   /** Native SoundMgr.LoadClipFallback (CN 1.7.0 0x73d5324): preferred language falls back to alternate language. */
   resolveVoiceUrl(name:string):string|undefined {
@@ -298,9 +378,9 @@ export class AudioDirector {
   }
   private make(name:string,channel:'bgm'|'voice'|'sfx',gain=1):AudioPort|null {
     const url=channel==='voice'?this.resolveVoiceUrl(name):this.sources[name];if(!url){this.diagnostics.push(`缺少音频：${name}`);return null;}
-    // SFX and BGM both use WebAudio buffers when available (polyphonic SFX + gapless BGM looping).
-    const useBuffer=(channel==='sfx'||channel==='bgm')&&Boolean(this.sfxPool);
-    const sound=useBuffer?this.sfxPool!.createPort(url):this.factory();
+    // Route SFX, BGM, and voice through WebAudio buffers when available (polyphonic SFX, gapless BGM loops, and loudness-equalized voices).
+    const useBuffer=Boolean(this.sfxPool);
+    const sound=useBuffer?this.sfxPool!.createPort(url,channel==='voice'?{normalizeLoudness:true}:undefined):this.factory();
     sound.sourceKey=name;sound.sourceUrl=url;
     if(!useBuffer)sound.src=preparedAudioURL(url);
     const maxVol=useBuffer?2:1;
@@ -327,7 +407,11 @@ export class AudioDirector {
     if(voice){
       this.voice=this.make(voice,'voice',Number(event.VoiceVolume??1));
       const audio=this.voice;
-      audio?.addEventListener('loadedmetadata',()=>{if(this.generation===generation&&this.voice===audio&&Number.isFinite(audio.duration))onDuration(audio.duration);},{once:true});
+      if(audio){
+        const emit=()=>{if(this.generation===generation&&this.voice===audio&&Number.isFinite(audio.duration)&&audio.duration>0)onDuration(audio.duration);};
+        if(audio instanceof WebAudioSfxPort&&Number.isFinite(audio.duration)&&audio.duration>0)emit();
+        else audio.addEventListener('loadedmetadata',emit,{once:true});
+      }
     }
     const sfx=Array.isArray(event.SFX)?event.SFX:[];
     const delays=Array.isArray(event.SFXDelay)?event.SFXDelay:[];
@@ -363,9 +447,14 @@ export class AudioDirector {
     if(!this.resolveVoiceUrl(key)){this.diagnostics.push(`缺少音频：${key}`);return null;}
     if(this.voice){this.stopCue(this.voice);this.voice=null;}
     this.voice=this.make(key,'voice',Number.isFinite(gain)?Math.max(0,Math.min(1,gain)):1);
-    const sound=this.voice;if(sound&&onDuration)sound.addEventListener('loadedmetadata',()=>{if(this.voice===sound&&Number.isFinite(sound.duration))onDuration(sound.duration);},{once:true});
-    if(sound&&onDuration)sound.addEventListener('error',()=>{if(this.voice===sound)onDuration(0);},{once:true});
-    if(sound&&onDuration)sound.addEventListener(VOICE_INTERRUPTED_EVENT,()=>onDuration(0),{once:true});
+    const sound=this.voice;
+    if(sound&&onDuration){
+      const emit=()=>{if(this.voice===sound&&Number.isFinite(sound.duration)&&sound.duration>0)onDuration(sound.duration);};
+      if(sound instanceof WebAudioSfxPort&&Number.isFinite(sound.duration)&&sound.duration>0)emit();
+      else sound.addEventListener('loadedmetadata',emit,{once:true});
+      sound.addEventListener('error',()=>{if(this.voice===sound)onDuration(0);},{once:true});
+      sound.addEventListener(VOICE_INTERRUPTED_EVENT,()=>onDuration(0),{once:true});
+    }
     return sound;
   }
   setVoiceSources(sources?:Record<string,string>,fallback?:Record<string,string>){

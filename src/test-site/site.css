@@ -2540,7 +2540,44 @@ input:focus-visible {
 }
 
 /* Loading & Error state on Theater Stage */
+.theater-status {
+  position: absolute;
+  z-index: 3;
+  top: 74%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  white-space: nowrap;
+  border: 1px solid #ffdd94a8;
+  border-radius: 24px;
+  background: #141522ed;
+  box-shadow: 0 4px 16px #0005;
+  padding: 9px 19px;
+  color: #ffedba;
+  font: 16px "KN Bobohei", "ONE Mobile POP", sans-serif;
+}
+.theater-status[hidden] { display: none; }
+.theater-status::before,
+.theater-loading.is-loading::before {
+  content: "";
+  width: 1em;
+  height: 1em;
+  border: 3px solid #ffdc8a44;
+  border-top-color: #ffdd94;
+  border-radius: 50%;
+  animation: theater-spin 0.75s linear infinite;
+}
+@keyframes theater-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .theater-status::before, .theater-loading.is-loading::before { animation: none; }
+}
 .theater-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
   width: 100%;
   height: 100%;
   display: flex;

@@ -25,6 +25,7 @@ import {clearGlobalCaches, getGlobalCacheStats, registerGlobalCache} from '../en
 import {PerfPanelController, perfCopy, readPerfPanelEnabled} from '../engine/perf-monitor.ts';
 import {TheaterAudio} from './theater-audio.ts';
 import type {TheaterSpineHandle} from './theater-spine.ts';
+import {PixiStoryTheater, type PixiTheaterRoute, type StoryPrefabsData} from './theater-pixi.ts';
 import {
   FRONTIER_SECTION_CATEGORIES,
   HERO_SECTION_CATEGORIES,
@@ -531,6 +532,8 @@ let categories: CategoryGroup[] = [];
 let categoryById = new Map<number, CategoryGroup>();
 let episodeByUid = new Map<number, SiteEpisode>();
 let storyUi: StoryUiManifest = {version: 1, sprites: {}, fonts: {}, seasons: {}, chapters: {}, heroes: {}};
+let storyPrefabs: StoryPrefabsData | null = null;
+let pixiTheater: PixiStoryTheater | null = null;
 
 let completedSet = new Set<number>();
 let recentUids: number[] = [];
@@ -2048,8 +2051,21 @@ function renderEpisodeList() {
 // Master Render Dispatcher
 // ============================================================================
 function renderTheater() {
-  clearActiveSpines();
   renderPortraitGuard();
+  if (pixiTheater) {
+    topbar.hidden = true;
+    pixiTheater.updateContext({
+      categories,
+      allEpisodes: rawEpisodes,
+      prefs,
+      playerName: readStoredPlayerName() || defaultPlayerName(prefs.ui),
+      watched: completedSet,
+      bookmarks: bookmarkMap,
+    });
+    return;
+  }
+  topbar.hidden = false;
+  clearActiveSpines();
   renderTopbar();
   theaterStage.replaceChildren();
 
@@ -2502,6 +2518,7 @@ function openPlayerStage(ep: SiteEpisode, opts?: {eventUid?: number; resume?: bo
   activePlayerEpisode = ep.uid;
   recordRecentEpisode(ep.uid);
   clearActiveSpines();
+  pixiTheater?.setPaused(true);
   theaterAudio.setSuspended(true);
   // Pause directory perf panel while player iframe renders its own PixiJS/Spine perf HUD
   dirPerfPanel?.setEnabled(false, false);
@@ -2615,6 +2632,7 @@ function exitPlayerStage(pushHistory = false) {
     }
   }
 
+  pixiTheater?.setPaused(false);
   renderTheater();
   theaterAudio.setSuspended(false);
   // Restore directory perf panel if user enabled it
@@ -2677,11 +2695,14 @@ document.addEventListener('keydown', e => {
 async function boot() {
   void registerGlobalCache(base);
   renderPortraitGuard();
-  theaterStage.append(el('div', 'theater-loading', copy(prefs.ui).loading));
+  const bootStatus = el('div', 'theater-loading is-loading', copy(prefs.ui).loading);
+  bootStatus.setAttribute('role', 'status');
+  theaterStage.append(bootStatus);
 
-  const [catRes, uiRes] = await Promise.all([
+  const [catRes, uiRes, prefabsRes] = await Promise.all([
     fetch(base + 'data/test-catalog.json'),
     fetch(base + 'data/story-ui.json').catch(() => null),
+    fetch(base + 'data/story-prefabs.json').catch(() => null),
   ]);
   if (!catRes.ok) throw new Error(`HTTP ${catRes.status}`);
   const catalog = (await catRes.json()) as SiteCatalog;
@@ -2690,6 +2711,13 @@ async function boot() {
       storyUi = (await uiRes.json()) as StoryUiManifest;
     } catch {
       // Fall back to empty manifest if malformed
+    }
+  }
+  if (prefabsRes && prefabsRes.ok) {
+    try {
+      storyPrefabs = (await prefabsRes.json()) as StoryPrefabsData;
+    } catch {
+      storyPrefabs = null;
     }
   }
 
@@ -2716,7 +2744,48 @@ async function boot() {
     }),
   });
 
-  renderTheater();
+  if (storyPrefabs) {
+    topbar.hidden = true;
+    // Pixi rasterizes text on first draw. A later CSS font swap cannot
+    // retroactively replace those textures or their measured line widths.
+    await Promise.allSettled([
+      document.fonts.load('44px "KN Bobohei"', '剧院'),
+      document.fonts.load('44px "ONE Mobile POP"', '123'),
+      ...(prefs.ui === 'ja' ? [document.fonts.load('44px "DFP-Pop1-W9"', 'あ')] : []),
+    ]);
+    pixiTheater = new PixiStoryTheater(theaterStage, {
+      base,
+      mediaUrl,
+      prefabs: storyPrefabs,
+      storyUi,
+      categories,
+      allEpisodes: rawEpisodes,
+      prefs,
+      playerName: readStoredPlayerName() || defaultPlayerName(prefs.ui),
+      watched: completedSet,
+      bookmarks: bookmarkMap,
+      audio: theaterAudio,
+      onOpenEpisode: (ep) => launchEpisode(ep),
+      onOpenSettings: () => openSettingsModal('general'),
+      onOpenSearch: () => openSearchModal(),
+      onOpenNameModal: () => openOnboardingModal(),
+      onToggleMute: () => {
+        theaterAudio.toggleMuted();
+      },
+      onRouteChange: (route: PixiTheaterRoute) => {
+        if (route.view === 'lobby') currentSection = 'lobby';
+        else if (route.view === 'main-seasons' || route.view === 'main-chapters') currentSection = 'main';
+        else if (route.view === 'heroes') currentSection = 'heroes';
+        else if (route.view === 'dimension') currentSection = 'frontier';
+        else if (route.view === 'replay') currentSection = 'replay';
+        else if (route.view === 'rerun' || route.view === 'rerun-seasons' || route.view === 'rerun-entry') currentSection = 'rerun';
+      },
+    });
+    await pixiTheater.init({view: 'lobby'});
+    bootStatus.remove();
+  } else {
+    renderTheater();
+  }
 
   const initialParam = new URLSearchParams(location.search).get('episode');
   const initialUid = initialParam ? Number(initialParam) : NaN;

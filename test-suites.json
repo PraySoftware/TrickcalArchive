@@ -64,7 +64,9 @@
   "tests/audio-recovery.test.ts",
   "tests/bookmarks.test.ts",
   "tests/player-profile.test.ts",
-  "tests/perf-monitor.test.ts"
+  "tests/perf-monitor.test.ts",
+  "tests/theater-audio.test.ts",
+  "tests/voice-loudness.test.ts"
  ],
  "assets": [
   "tests/auto-advance.test.ts",

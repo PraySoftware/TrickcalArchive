@@ -700,7 +700,7 @@ function builtin(
     make(9, [sx, sy], duration, delay);
     make(6, [rotation], duration, delay);
   };
-  if (key === "None") make(0, [], 0, 0);
+  if (key === "None" || key === "없음") make(0, [], 0, 0);
   else if (key === "PopUp" || key === "Popup") {
     make(9, [0, 0], 0, 0);
     make(9, [1, 1], d(0.8), 0, 26);
@@ -718,10 +718,13 @@ function builtin(
     }
     make(1, [entering ? 0 : side], duration, 0);
     make(6, [entering ? 0 : channel.flip ? 30 : -30], entering ? duration : duration / 2, 0, entering ? 26 : 25);
-  } else if (key === "CrossLtoR") {
+  } else if (key === "CrossLtoR" || key === "CrossBtoT") {
     const direction = channel.flip ? -1 : 1;
-    make(1, [-3000 * direction - bx], 0, 0);
-    make(1, [3000 * direction - bx], d(1.5), 0);
+    const vertical = key === "CrossBtoT";
+    const type = vertical ? 2 : 1;
+    const anchor = vertical ? by : bx;
+    make(type, [-3000 * direction - anchor], 0, 0);
+    make(type, [3000 * direction - anchor], d(1.5), 0);
   } else if (key === "OutSideLeft") {
     // MC_OutSideLeft mode 1 sets the native ±3000 side position immediately.
     make(1, [(channel.flip ? 3000 : -3000) - bx], 0, 0);
