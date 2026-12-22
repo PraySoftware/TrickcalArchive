@@ -1,3 +1,5 @@
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/PraySoftware/TrickcalArchive/blob/storyteller/LICENSE)
+
 <p><img src="public/ui/developer-logo.png" width="480" alt="祈愈工造 Pray Software"></p>
 
 # TrickcalStoryteller
@@ -51,3 +53,10 @@ npm run preview
 ---
 
 <sub>开发者：祈愈工造 Pray Software · 游戏版权归属于 EPID Games。</sub>
+
+
+## 许可证
+
+本仓库原创内容采用 [MITNC-1.0](https://github.com/PraySoftware/TrickcalArchive/blob/storyteller/LICENSE)。
+
+本许可证仅适用于本仓库权利人有权授权的原创内容。第三方代码、依赖、主题、游戏素材、原作及其衍生翻译的权利和原有许可不受本许可证变更影响。

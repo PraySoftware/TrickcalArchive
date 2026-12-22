@@ -33,5 +33,6 @@
     "playwright": "1.65.2",
     "typescript": "5.7.3",
     "vite": "6.4.6"
-  }
+  },
+  "license": "SEE LICENSE IN LICENSE"
 }
